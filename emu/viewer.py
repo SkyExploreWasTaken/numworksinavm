@@ -176,10 +176,6 @@ class Viewer:
         self.status.pack()
         pad = tk.Frame(self.root, bg="#2b2b2b")
         pad.pack(padx=12, pady=8)
-        # Force an initial geometry so the window isn't huge on some window managers
-        self.root.update_idletasks()
-        self.root.minsize(self.root.winfo_reqwidth(), self.root.winfo_reqheight())
-        self.root.maxsize(self.root.winfo_reqwidth(), self.root.winfo_reqheight())
         for label, name, row, col, span in KEYPAD:
             b = tk.Label(pad, text=label, width=7 * span, height=2, relief="raised", bd=2,
                          bg="#f2f2f2" if row >= 6 else "#d9d9d9", fg="#222", font=("Segoe UI", 10))
@@ -199,6 +195,10 @@ class Viewer:
         self.root.protocol("WM_DELETE_WINDOW", self.power_off)
         self.photo = None
         self.shown_version = None
+        # Force an initial geometry so the window isn't huge on some window managers
+        self.root.update_idletasks()
+        self.root.minsize(self.root.winfo_reqwidth(), self.root.winfo_reqheight())
+        self.root.maxsize(self.root.winfo_reqwidth(), self.root.winfo_reqheight())
 
     def press(self, name, widget=None):
         if widget is not None:
