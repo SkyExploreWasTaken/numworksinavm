@@ -1,0 +1,34 @@
+:name: NumWorks N0120
+:description: Boots an emulated NumWorks N0120 from a state folder (see emu/make_state.py).
+
+# $root: the project folder (the one holding emu/ and tools/). Callers set it; the default
+# assumes this file is run from emu/.
+$root?=$ORIGIN/..
+# $state: folder with extflash.bin (8 MB), intflash.bin (internal flash) and, once created,
+# intflash.opt (option bytes) and device_uid.bin. Build one from a firmware.dfu with make_state.py.
+$state?=$root/emu/state
+
+mach create "n0120"
+machine LoadPlatformDescription $root/emu/n0120.repl
+
+# 96-bit unique device ID (the USB serial number is derived from it), per state.
+board AttachUniqueIdFile $state/device_uid.bin
+
+octospi1 AttachBackingFile $state/extflash.bin
+# Internal flash + option bytes (state/intflash.bin, state/intflash.opt): programmed by the bootloader/kernel through flashController.
+flashController AttachBackingFile $state/intflash.bin
+# Flash busy times (program/erase) scaled to 10% of datasheet-typical: the firmware busy-polls
+# while the chip is busy, which costs ~5x real time to emulate (DFU updates were mostly that).
+# Behaviour is unchanged (WIP/QW still set, firmware still polls). start.ps1 -RealFlashTiming uses 100.
+$flashTimePercent?=10
+octospi1 BusyTimePercent $flashTimePercent
+flashController BusyTimePercent $flashTimePercent
+
+cpu VectorTableOffset 0x08000000
+
+logLevel 3
+
+sysbus SetHookAfterPeripheralRead syscfg "if offset == 0x20: value = value | 0x100"
+sysbus SetHookAfterPeripheralRead gpioPortC "value = self.GetMachine()['sysbus.kbd'].MergeIdr(value) if offset == 0x10 else value"
+sysbus SetHookBeforePeripheralWrite nvic "self.Frequency = self.GetMachine()['sysbus.kbd'].CpuHz() // 8 if offset in (0x10, 0x14) else self.Frequency"
+sysbus SetHookBeforePeripheralWrite gpioPortA "self.GetMachine()['sysbus.kbd'].OnRowPortWrite(offset, value)"

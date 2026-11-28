@@ -1,0 +1,1 @@
+cpu AddHook 0x08007F04 "r0 = self.GetRegister(0).RawValue; self.SetRegister(0, Antmicro.Renode.Peripherals.CPU.RegisterValue.Create(1 if r0 == 0x90000000 else 0, 32)); self.PC = Antmicro.Renode.Peripherals.CPU.RegisterValue.Create(self.GetRegister(14).RawValue & ~1, 32)"

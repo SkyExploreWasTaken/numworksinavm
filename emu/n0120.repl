@@ -1,0 +1,72 @@
+// NumWorks N0120 (STM32H7, Cortex-M7) - first approximation.
+// Based on Renode's stm32h743 platform; differences are layered below.
+using "stm32h7_n0120_base.repl"
+
+
+// VREFBUF: CSR.VRR (bit 3) = voltage reference ready. Bootloader polls it.
+vrefbuf: Python.PythonPeripheral @ sysbus 0x58003C00
+    size: 0x400
+    initable: false
+    script: '''
+if request.IsRead:
+    request.Value = 0x0000000B if request.Offset == 0x0 else 0
+'''
+
+// External NOR flash, pretended memory-mapped (OCTOSPI memory-mapped window).
+extFlash: Memory.MappedMemory @ sysbus 0x90000000
+    size: 0x800000
+
+// LPTIM1-5: replaced by emu/peripherals/STM32H7_LPTIM.cs (Renode's model fires
+// events every period even with interrupts off, which slowed the bootloader ~70x).
+lptimer1: Timers.STM32H7_LPTIM @ sysbus 0x40002400
+    -> exti@47
+
+lptimer2: Timers.STM32H7_LPTIM @ sysbus 0x58002400
+    -> exti@48
+
+lptimer3: Timers.STM32H7_LPTIM @ sysbus 0x58002800
+    -> exti@50
+
+lptimer4: Timers.STM32H7_LPTIM @ sysbus 0x58002C00
+    -> exti@52
+
+lptimer5: Timers.STM32H7_LPTIM @ sysbus 0x58003000
+    -> exti@53
+
+
+// LCD: ST7789V on FMC bank 1 (command at 0x60000000, data at 0x60020000). TE output -> PB1.
+lcd: Video.N0120_ST7789V @ sysbus 0x60000000
+    TE -> gpioPortB@1
+
+// Keyboard matrix: rows GPIOA 1,0,2,3,6,7,8,10,15; columns GPIOC 1..6 (see NOTES.md).
+kbd: Miscellaneous.N0120_Keyboard @ sysbus 0x5FFFFFF0
+    rowPort: gpioPortA
+    columnPort: gpioPortC
+
+
+// ADC3 of the H72x/H73x (12-bit, no PCSEL). Channels 0/1 = PC2/PC3 = keyboard columns 1/2 (analog view).
+adc3: Analog.STM32H73x_ADC3 @ sysbus 0x58026000
+    Keyboard: kbd
+    -> exti@75
+
+// OCTOSPI1 + external NOR flash chip; the chip's array is the extFlash window at 0x90000000.
+octospi1: SPI.N0120_OctoSpiFlash @ sysbus 0x52005000
+    memory: extFlash
+    -> nvic@92
+
+lcd:
+    Keyboard: kbd
+
+// Board glue: USB cable (VBUS sense on PA9) and USB OTG model fix-ups (see NOTES.md).
+board: Miscellaneous.N0120_Board @ sysbus 0x5FFFFFE0
+    vbusPort: gpioPortA
+
+// USB OTG HS (device mode): fork of Renode's DesignWare model with N0120 fixes (see NOTES.md).
+usb1: USB.N0120_DesignWare_USB_OTG @ sysbus 0x40040000
+    -> nvic@77
+
+// Embedded flash controller (RM0468): unlock keys, 32-byte flash-word programming, erase,
+// option bytes (RDP, WRP), busy timing; persisted by boot.resc (AttachBackingFile).
+flashController: MTD.N0120_FlashController @ sysbus 0x52002000
+    flash: flashBank1
+    -> nvic@4

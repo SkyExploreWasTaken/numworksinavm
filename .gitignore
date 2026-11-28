@@ -1,0 +1,21 @@
+# Never commit firmware, device data or third-party binaries
+*.dfu
+firmware/
+dumps/
+emu/state/
+state*/
+emu/logs/
+emu/screens/
+emu/wip/
+emu/peripherals/bin/
+emu/tests/flash_selftest.bin
+emu/renode.config*
+tools/renode/
+tools/dfu-util/
+tools/usbip-win2/
+.venv/
+__pycache__/
+*.i64
+*.idb
+*.save
+*.log

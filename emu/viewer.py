@@ -1,0 +1,300 @@
+"""Live viewer and keypad for the emulated NumWorks N0120.
+
+Shows the LCD (from the LCD model's front-end server) and sends key presses/releases.
+Power off saves the whole machine (RAM included, like the real calculator's stop mode)
+through the Renode monitor, so the next start resumes where you left off.
+
+  python viewer.py [--frontend 4444] [--monitor 4445] [--snapshot path] [--scale 2]
+
+PC keyboard bindings:
+  arrows -> arrows       Enter / KP_Enter -> EXE    Space -> OK          Escape -> Back
+  Home -> Home           End -> On/Off              BackSpace / Delete -> Backspace
+  0-9 . + - * / ( ) -> the matching keys            ^ -> x^y   , -> ,
+  F1 Shift  F2 Alpha  F3 x,n,t  F4 var  F5 toolbox  F6 exp  F7 ln  F8 log  F9 i
+  F10 sin  F11 cos  F12 tan   p -> pi   r -> sqrt   s -> x^2   e -> x10^x   a -> Ans
+"""
+import argparse
+import socket
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+
+W, H = 320, 240
+
+# (label, key name, row, column, column span) on the N0120 face.
+KEYPAD = [
+    # navigation block
+    ("Home", "Home", 0, 0, 1), ("On/Off", "OnOff", 0, 1, 1),
+    ("◀", "Left", 1, 2, 1), ("▲", "Up", 0, 3, 1), ("▼", "Down", 2, 3, 1), ("▶", "Right", 1, 4, 1),
+    ("OK", "OK", 0, 5, 1), ("Back", "Back", 1, 5, 1),
+    # function rows
+    ("shift", "Shift", 3, 0, 1), ("alpha", "Alpha", 3, 1, 1), ("x,n,t", "XNT", 3, 2, 1),
+    ("var", "Var", 3, 3, 1), ("toolbox", "Toolbox", 3, 4, 1), ("⌫", "Backspace", 3, 5, 1),
+    ("eˣ", "Exp", 4, 0, 1), ("ln", "Ln", 4, 1, 1), ("log", "Log", 4, 2, 1),
+    ("i", "Imaginary", 4, 3, 1), (",", "Comma", 4, 4, 1), ("xʸ", "Power", 4, 5, 1),
+    ("sin", "Sine", 5, 0, 1), ("cos", "Cosine", 5, 1, 1), ("tan", "Tangent", 5, 2, 1),
+    ("π", "Pi", 5, 3, 1), ("√", "Sqrt", 5, 4, 1), ("x²", "Square", 5, 5, 1),
+    # digits block (5 columns, stretched over the 6-column grid)
+    ("7", "Seven", 6, 0, 1), ("8", "Eight", 6, 1, 1), ("9", "Nine", 6, 2, 1),
+    ("(", "LeftParenthesis", 6, 3, 1), (")", "RightParenthesis", 6, 4, 2),
+    ("4", "Four", 7, 0, 1), ("5", "Five", 7, 1, 1), ("6", "Six", 7, 2, 1),
+    ("×", "Multiplication", 7, 3, 1), ("÷", "Division", 7, 4, 2),
+    ("1", "One", 8, 0, 1), ("2", "Two", 8, 1, 1), ("3", "Three", 8, 2, 1),
+    ("+", "Plus", 8, 3, 1), ("−", "Minus", 8, 4, 2),
+    ("0", "Zero", 9, 0, 1), (".", "Dot", 9, 1, 1), ("×10ˣ", "EE", 9, 2, 1),
+    ("Ans", "Ans", 9, 3, 1), ("EXE", "EXE", 9, 4, 2),
+]
+
+PC_KEYS = {
+    "Left": "Left", "Right": "Right", "Up": "Up", "Down": "Down",
+    "Return": "EXE", "KP_Enter": "EXE", "space": "OK", "Escape": "Back",
+    "Home": "Home", "End": "OnOff", "BackSpace": "Backspace", "Delete": "Backspace",
+    "0": "Zero", "1": "One", "2": "Two", "3": "Three", "4": "Four", "5": "Five",
+    "6": "Six", "7": "Seven", "8": "Eight", "9": "Nine",
+    "KP_0": "Zero", "KP_1": "One", "KP_2": "Two", "KP_3": "Three", "KP_4": "Four",
+    "KP_5": "Five", "KP_6": "Six", "KP_7": "Seven", "KP_8": "Eight", "KP_9": "Nine",
+    "period": "Dot", "KP_Decimal": "Dot", "plus": "Plus", "KP_Add": "Plus",
+    "minus": "Minus", "KP_Subtract": "Minus", "asterisk": "Multiplication",
+    "KP_Multiply": "Multiplication", "slash": "Division", "KP_Divide": "Division",
+    "parenleft": "LeftParenthesis", "parenright": "RightParenthesis",
+    "asciicircum": "Power", "comma": "Comma",
+    "F1": "Shift", "F2": "Alpha", "F3": "XNT", "F4": "Var", "F5": "Toolbox",
+    "F6": "Exp", "F7": "Ln", "F8": "Log", "F9": "Imaginary",
+    "F10": "Sine", "F11": "Cosine", "F12": "Tangent",
+    "p": "Pi", "r": "Sqrt", "s": "Square", "e": "EE", "a": "Ans",
+}
+
+
+class Frontend:
+    """Connection to the LCD model's front-end server (frames + keys)."""
+
+    def __init__(self, port):
+        self.port = port
+        self.sock = None
+        self.lock = threading.Lock()
+        self.frame = None
+        self.version = None
+        self.alive = True
+
+    def connect(self, timeout=60):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                self.sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+                self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                return True
+            except OSError:
+                time.sleep(0.5)
+        return False
+
+    def _recv_exact(self, n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = self.sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("front-end closed")
+            buf += chunk
+        return bytes(buf)
+
+    def poll_frames(self, fps):
+        period = 1.0 / fps
+        while self.alive:
+            t0 = time.time()
+            try:
+                with self.lock:
+                    self.sock.sendall(b"F\n")
+                    head = self._recv_exact(5)
+                    data = self._recv_exact(W * H * 3)
+                self.version = int.from_bytes(head[1:5], "little")
+                self.frame = data
+            except (OSError, ConnectionError):
+                self.alive = False
+                return
+            time.sleep(max(0.0, period - (time.time() - t0)))
+
+    def key(self, name, down):
+        try:
+            with self.lock:
+                self.sock.sendall(f"K {name} {1 if down else 0}\n".encode())
+        except OSError:
+            pass
+
+
+def monitor_command(port, commands, wait=1.0):
+    """Send commands to the Renode monitor (telnet-style socket)."""
+    with socket.create_connection(("127.0.0.1", port), timeout=30) as s:
+        time.sleep(0.3)
+        for c in commands:
+            s.sendall((c + "\n").encode())
+            time.sleep(wait)
+        try:
+            s.settimeout(2)
+            s.recv(65536)
+        except OSError:
+            pass
+
+
+def monitor_query(port, command, timeout=3.0):
+    """Run one monitor command and return its text output."""
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
+        time.sleep(0.3)
+        try:
+            s.settimeout(0.3)
+            s.recv(65536)  # banner / telnet negotiation
+        except OSError:
+            pass
+        s.sendall((command + "\n").encode())
+        out = b""
+        end = time.time() + timeout
+        s.settimeout(0.3)
+        while time.time() < end:
+            try:
+                d = s.recv(65536)
+            except OSError:
+                if out:
+                    break
+                continue
+            if not d:
+                break
+            out += d
+        return out.decode(errors="replace")
+
+
+class Viewer:
+    def __init__(self, args):
+        self.args = args
+        self.fe = Frontend(args.frontend)
+        self.root = tk.Tk()
+        self.root.title("NumWorks N0120 (Renode)")
+        self.root.configure(bg="#2b2b2b")
+        self.scale = args.scale
+        self.canvas = tk.Label(self.root, bg="black", bd=0)
+        self.canvas.pack(padx=12, pady=(12, 6))
+        self.status = tk.Label(self.root, text="connecting...", fg="#ccc", bg="#2b2b2b", font=("Segoe UI", 9))
+        self.status.pack()
+        pad = tk.Frame(self.root, bg="#2b2b2b")
+        pad.pack(padx=12, pady=8)
+        for label, name, row, col, span in KEYPAD:
+            b = tk.Label(pad, text=label, width=7 * span, height=2, relief="raised", bd=2,
+                         bg="#f2f2f2" if row >= 6 else "#d9d9d9", fg="#222", font=("Segoe UI", 10))
+            b.grid(row=row, column=col, columnspan=span, padx=2, pady=2, sticky="nsew")
+            b.bind("<ButtonPress-1>", lambda e, n=name, w=b: self.press(n, w))
+            b.bind("<ButtonRelease-1>", lambda e, n=name, w=b: self.release(n, w))
+        bar = tk.Frame(self.root, bg="#2b2b2b")
+        bar.pack(pady=(0, 10))
+        tk.Button(bar, text="Screenshot", command=self.screenshot).pack(side="left", padx=4)
+        self.usb_btn = tk.Button(bar, text="Plug USB cable", command=self.toggle_usb)
+        self.usb_btn.pack(side="left", padx=4)
+        self.usb_plugged = False
+        tk.Button(bar, text="Power off (save state)", command=self.power_off).pack(side="left", padx=4)
+        self.held = set()
+        self.root.bind("<KeyPress>", self.on_key_down)
+        self.root.bind("<KeyRelease>", self.on_key_up)
+        self.root.protocol("WM_DELETE_WINDOW", self.power_off)
+        self.photo = None
+        self.shown_version = None
+
+    def press(self, name, widget=None):
+        if widget is not None:
+            widget.configure(relief="sunken")
+        self.fe.key(name, True)
+
+    def release(self, name, widget=None):
+        if widget is not None:
+            widget.configure(relief="raised")
+        self.fe.key(name, False)
+
+    def on_key_down(self, e):
+        name = PC_KEYS.get(e.keysym)
+        if name and e.keysym not in self.held:  # ignore OS auto-repeat
+            self.held.add(e.keysym)
+            self.press(name)
+
+    def on_key_up(self, e):
+        name = PC_KEYS.get(e.keysym)
+        if name and e.keysym in self.held:
+            self.held.discard(e.keysym)
+            self.release(name)
+
+    def refresh(self):
+        if self.fe.frame is not None and self.fe.version != self.shown_version:
+            ppm = b"P6 %d %d 255\n" % (W, H) + self.fe.frame
+            img = tk.PhotoImage(data=ppm, format="PPM")
+            if self.scale != 1:
+                img = img.zoom(self.scale)
+            self.photo = img
+            self.canvas.configure(image=img)
+            self.shown_version = self.fe.version
+        self.status.configure(text="running" if self.fe.alive else "emulator disconnected")
+        self.root.after(15, self.refresh)
+
+    def sync_usb(self):
+        """Read the virtual cable state (it may have been changed by connect-usb.ps1 or a resumed snapshot)."""
+        try:
+            self.usb_plugged = "True" in monitor_query(self.args.monitor, "board UsbPlugged").split("UsbPlugged", 1)[-1]
+            self.usb_btn.configure(text="Unplug USB cable" if self.usb_plugged else "Plug USB cable")
+        except OSError:
+            pass
+
+    def toggle_usb(self):
+        self.sync_usb()
+        self.usb_plugged = not self.usb_plugged
+        try:
+            monitor_command(self.args.monitor, ["board PlugUsb" if self.usb_plugged else "board UnplugUsb"], wait=0.3)
+            self.usb_btn.configure(text="Unplug USB cable" if self.usb_plugged else "Plug USB cable")
+        except OSError as e:
+            self.status.configure(text=f"USB toggle failed: {e}")
+
+    def screenshot(self):
+        out = Path(__file__).parent / "screens" / time.strftime("viewer_%Y%m%d_%H%M%S.png")
+        try:
+            monitor_command(self.args.monitor, ["lcd SaveScreenshot @" + str(out).replace("\\", "/")], wait=0.5)
+            self.status.configure(text=f"saved {out.name}")
+        except OSError as e:
+            self.status.configure(text=f"screenshot failed: {e}")
+
+    def power_off(self):
+        self.status.configure(text="saving state...")
+        self.root.update()
+        snap = str(Path(self.args.snapshot)).replace("\\", "/")
+        try:
+            # Internal and external flash are written through to emu\state\*.bin by their
+            # models, so a cold boot (-Cold) still sees what the firmware programmed.
+            monitor_command(self.args.monitor, ["pause", 'host RemoveHostMachineElement "usb"',
+                                                "Save @" + snap, "quit"], wait=2.0)
+        except OSError:
+            pass
+        self.fe.alive = False
+        self.root.destroy()
+
+    def run(self):
+        self.root.after(1500, self.sync_usb)
+        if not self.fe.connect():
+            self.status.configure(text="could not reach the emulator")
+        else:
+            threading.Thread(target=self.fe.poll_frames, args=(self.args.fps,), daemon=True).start()
+        self.refresh()
+        if self.args.autoclose:
+            self.root.after(int(self.args.autoclose * 1000), self.power_off)
+        self.root.mainloop()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--frontend", type=int, default=4444)
+    ap.add_argument("--monitor", type=int, default=4445)
+    ap.add_argument("--snapshot", default=str(Path(__file__).parent / "state" / "snapshot.save"))
+    ap.add_argument("--scale", type=int, default=2)
+    ap.add_argument("--fps", type=int, default=40)
+    ap.add_argument("--autoclose", type=float, default=0, help="test aid: power off after N seconds")
+    Viewer(ap.parse_args()).run()
+
+
+if __name__ == "__main__":
+    main()
+
+
+
+
+
