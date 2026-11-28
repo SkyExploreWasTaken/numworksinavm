@@ -21,14 +21,14 @@ The repository contains only the emulator: hardware models, scripts and document
 
 - Windows 10/11 x64, PowerShell 7 (`pwsh`), Python 3.12 from python.org (with Tcl/Tk).
 - Renode 1.17.1 portable (downloaded and checked by `setup.ps1`; ~117 MB).
+- dfu-util 0.11 (downloaded and checked by `setup.ps1`; ~1.9 MB).
 - Optional, only to attach the VM to Windows as a USB device: [usbip-win2](https://github.com/vadimgrn/usbip-win2)
-  (installs a signed kernel driver, admin rights) and [dfu-util](https://dfu-util.sourceforge.net/) 0.11
-  in `tools\dfu-util\dfu-util-0.11-binaries\win64\`.
+  (installs a signed kernel driver, admin rights).
 
 ## Quick start (from just a .dfu)
 
 ```powershell
-.\setup.ps1 -Dfu C:\path\to\firmware.dfu   # Renode, venv, build the models, build emu\state from the .dfu
+.\setup.ps1 -Dfu C:\path\to\firmware.dfu   # Renode, dfu-util, venv, build models, build emu\state from .dfu
 cd emu
 .\start.ps1                                  # window with the screen and a clickable keypad
 ```
@@ -45,7 +45,7 @@ random unique ID (the USB serial number). The first boot then does what a new ca
 
 ## USB to Windows (optional)
 
-With usbip-win2 installed and **the real calculator unplugged**:
+With usbip-win2 installed and **the real calculator unplugged** (dfu-util is already in `tools\dfu-util`):
 
 ```powershell
 cd emu

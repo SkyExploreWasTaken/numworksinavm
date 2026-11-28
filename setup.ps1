@@ -1,11 +1,12 @@
 # One-time setup (PowerShell 7, Windows). Everything stays inside this folder.
 #   .\setup.ps1 -Dfu path\to\firmware.dfu
 # 1. downloads the pinned portable Renode release and checks its SHA-256
-# 2. creates .venv (Python 3.12 with tkinter) and installs the optional analysis packages
-# 3. builds the emulator's C# models (emu\build_peripherals.ps1)
-# 4. builds the calculator state emu\state from YOUR firmware.dfu (emu\make_state.py)
-# Optional, for USB to Windows: usbip-win2 (system-wide driver, see docs\USB.md) and dfu-util.
-param([string]$Dfu = "", [switch]$SkipRenode)
+# 2. downloads dfu-util 0.11 and checks its SHA-256
+# 3. creates .venv (Python 3.12 with tkinter) and installs the optional analysis packages
+# 4. builds the emulator's C# models (emu\build_peripherals.ps1)
+# 5. builds the calculator state emu\state from YOUR firmware.dfu (emu\make_state.py)
+# Optional, for USB to Windows: usbip-win2 (system-wide driver, see docs\USB.md).
+param([string]$Dfu = "", [switch]$SkipRenode, [switch]$SkipDfuUtil)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $renodeVersion = '1.17.1'
@@ -21,6 +22,24 @@ if (-not $SkipRenode -and -not (Test-Path (Join-Path $renodeDir 'renode.exe'))) 
     if ($h -ne $renodeSha256) { throw "Renode zip SHA-256 mismatch: $h (expected $renodeSha256)" }
     Expand-Archive $zip -DestinationPath (Join-Path $root 'tools\renode') -Force
     if (-not (Test-Path (Join-Path $renodeDir 'renode.exe'))) { throw "renode.exe not found under $renodeDir after extraction" }
+}
+
+# dfu-util 0.11 (for connect-usb, reinstall-samever, and tests)
+$dfuUtilVersion = '0.11'
+$dfuUtilUrl = "https://sourceforge.net/projects/dfu-util/files/dfu-util-$dfuUtilVersion/dfu-util-$dfuUtilVersion-binaries.tar.xz/download"
+$dfuUtilSha256 = '6450DE30A7DCD8D8C1273F43F0B153F054FD24D85F7F38296B1AD8EDBD2DDB25'
+$dfuUtilDir = Join-Path $root "tools\dfu-util\dfu-util-$dfuUtilVersion-binaries\win64"
+$dfuUtilExe = Join-Path $dfuUtilDir 'dfu-util.exe'
+
+if (-not $SkipDfuUtil -and -not (Test-Path $dfuUtilExe)) {
+    New-Item -ItemType Directory -Force (Join-Path $root 'tools\dfu-util') | Out-Null
+    $archive = Join-Path $root "tools\dfu-util\dfu-util-$dfuUtilVersion-binaries.tar.xz"
+    if (-not (Test-Path $archive)) { Write-Host "Downloading dfu-util $dfuUtilVersion"; Invoke-WebRequest $dfuUtilUrl -OutFile $archive }
+    $h = (Get-FileHash $archive -Algorithm SHA256).Hash
+    if ($h -ne $dfuUtilSha256) { throw "dfu-util archive SHA-256 mismatch: $h (expected $dfuUtilSha256)" }
+    # Extract tar.xz using tar (built into Windows 10+)
+    tar -xf $archive -C (Join-Path $root 'tools\dfu-util')
+    if (-not (Test-Path $dfuUtilExe)) { throw "dfu-util.exe not found under $dfuUtilDir after extraction" }
 }
 
 $py = Join-Path $root '.venv\Scripts\python.exe'
@@ -41,7 +60,7 @@ if ($Dfu) {
     Write-Host 'No -Dfu given: build a state later with  .venv\Scripts\python.exe emu\make_state.py firmware.dfu emu\state'
 }
 $usbip = Test-Path 'C:\Program Files\USBip\usbip.exe'
-$dfuutil = Test-Path (Join-Path $root 'tools\dfu-util\dfu-util-0.11-binaries\win64\dfu-util.exe')
+$dfuutil = Test-Path $dfuUtilExe
 Write-Host "usbip-win2 installed: $usbip (needed only to attach the VM to Windows)"
-Write-Host "dfu-util in tools\dfu-util: $dfuutil (needed only by connect/reinstall scripts)"
+Write-Host "dfu-util in tools\dfu-util: $dfuutil (downloaded automatically, used by connect/reinstall scripts)"
 Write-Host 'Start the calculator with:  cd emu; .\start.ps1'
