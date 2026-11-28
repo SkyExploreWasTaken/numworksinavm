@@ -27,7 +27,7 @@ if (-not $SkipRenode -and -not (Test-Path (Join-Path $renodeDir 'renode.exe'))) 
 # dfu-util 0.11 (for connect-usb, reinstall-samever, and tests)
 $dfuUtilVersion = '0.11'
 $dfuUtilUrl = "https://sourceforge.net/projects/dfu-util/files/dfu-util-$dfuUtilVersion/dfu-util-$dfuUtilVersion-binaries.tar.xz/download"
-$dfuUtilSha256 = '6450DE30A7DCD8D8C1273F43F0B153F054FD24D85F7F38296B1AD8EDBD2DDB25'
+$dfuUtilSha256 = 'EDDF845B7C97324BF5AC99E84E3D8797D8E99B67E71699E22BDCCF04550DB360'
 $dfuUtilDir = Join-Path $root "tools\dfu-util\dfu-util-$dfuUtilVersion-binaries\win64"
 $dfuUtilExe = Join-Path $dfuUtilDir 'dfu-util.exe'
 
