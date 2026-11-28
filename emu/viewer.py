@@ -170,8 +170,12 @@ class Viewer:
         self.root.configure(bg="#2b2b2b")
         self.root.resizable(False, False)
         self.scale = args.scale
-        self.canvas = tk.Label(self.root, bg="black", bd=0)
+        # Canvas sized to scaled LCD (320x240 * scale) so layout is correct before first frame
+        lcd_w = W * self.scale
+        lcd_h = H * self.scale
+        self.canvas = tk.Label(self.root, bg="black", bd=0, width=lcd_w, height=lcd_h)
         self.canvas.pack(padx=12, pady=(12, 6))
+        self.canvas.pack_propagate(False)  # don't shrink to fit content
         self.status = tk.Label(self.root, text="connecting...", fg="#ccc", bg="#2b2b2b", font=("Segoe UI", 9))
         self.status.pack()
         pad = tk.Frame(self.root, bg="#2b2b2b")
