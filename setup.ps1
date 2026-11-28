@@ -25,32 +25,19 @@ if (-not $SkipRenode -and -not (Test-Path (Join-Path $renodeDir 'renode.exe'))) 
 }
 
 # dfu-util 0.11 (for connect-usb, reinstall-samever, and tests)
-# SourceForge direct download (bypasses mirror selection HTML page)
+# Official releases at https://dfu-util.sourceforge.net/releases/ (stable, with .md5/.asc)
 $dfuUtilVersion = '0.11'
-$dfuUtilUrl = "https://sourceforge.net/projects/dfu-util/files/dfu-util-$dfuUtilVersion/dfu-util-$dfuUtilVersion-binaries.tar.xz/download?use_mirror=auto&r=https%3A%2F%2Fsourceforge.net%2Fprojects%2Fdfu-util%2Ffiles%2Fdfu-util-$dfuUtilVersion%2F"
+$dfuUtilUrl = "https://dfu-util.sourceforge.net/releases/dfu-util-$dfuUtilVersion-binaries.tar.xz"
+$dfuUtilSha256 = '6450DE30A7DCD8D8C1273F43F0B153F054FD24D85F7F38296B1AD8EDBD2DDB25'
 $dfuUtilDir = Join-Path $root "tools\dfu-util\dfu-util-$dfuUtilVersion-binaries\win64"
 $dfuUtilExe = Join-Path $dfuUtilDir 'dfu-util.exe'
 
 if (-not $SkipDfuUtil -and -not (Test-Path $dfuUtilExe)) {
     New-Item -ItemType Directory -Force (Join-Path $root 'tools\dfu-util') | Out-Null
     $archive = Join-Path $root "tools\dfu-util\dfu-util-$dfuUtilVersion-binaries.tar.xz"
-    if (-not (Test-Path $archive)) {
-        Write-Host "Downloading dfu-util $dfuUtilVersion from SourceForge..."
-        try {
-            Invoke-WebRequest $dfuUtilUrl -OutFile $archive -MaximumRedirection 5 -ErrorAction Stop
-        } catch {
-            # Fallback: try direct mirror URL pattern
-            $fallbackUrl = "https://downloads.sourceforge.net/project/dfu-util/dfu-util-$dfuUtilVersion/dfu-util-$dfuUtilVersion-binaries.tar.xz?r=https%3A%2F%2Fsourceforge.net%2Fprojects%2Fdfu-util%2Ffiles%2Fdfu-util-$dfuUtilVersion%2F&ts=$(Get-Date -UFormat %s)&use_mirror=auto"
-            Write-Host "Primary failed, trying fallback mirror..."
-            Invoke-WebRequest $fallbackUrl -OutFile $archive -MaximumRedirection 5 -ErrorAction Stop
-        }
-    }
-    # Verify it's actually a tar.xz (not HTML)
-    $firstBytes = [IO.File]::ReadAllBytes($archive)
-    if ($firstBytes.Length -lt 100 -or $firstBytes[0] -ne 0x1F -or $firstBytes[1] -ne 0x8B) {
-        $content = [IO.File]::ReadAllText($archive)
-        if ($content -like '<html*') { throw "Downloaded HTML page instead of archive (SourceForge mirror issue). Try again or use -SkipDfuUtil and place dfu-util manually in tools\dfu-util\" }
-    }
+    if (-not (Test-Path $archive)) { Write-Host "Downloading dfu-util $dfuUtilVersion from dfu-util.sourceforge.net..."; Invoke-WebRequest $dfuUtilUrl -OutFile $archive }
+    $h = (Get-FileHash $archive -Algorithm SHA256).Hash
+    if ($h -ne $dfuUtilSha256) { throw "dfu-util archive SHA-256 mismatch: $h (expected $dfuUtilSha256)" }
     # Extract tar.xz using tar (built into Windows 10+)
     tar -xf $archive -C (Join-Path $root 'tools\dfu-util')
     if (-not (Test-Path $dfuUtilExe)) { throw "dfu-util.exe not found under $dfuUtilDir after extraction" }
