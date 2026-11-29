@@ -224,22 +224,22 @@ class Viewer:
             # Key frame with raised border
             key_frame = tk.Frame(pad, bg=bg, relief="raised", bd=2)
             key_frame.grid(row=row, column=col, columnspan=span, padx=1, pady=1, sticky="nsew")
-            # Use grid for compact 3-row layout: shift (top), primary (center), alpha (bottom)
-            key_frame.grid_rowconfigure(0, weight=0)  # shift
+            # 2-row layout: top row has shift (left) + alpha (right), bottom row has primary (center)
+            key_frame.grid_rowconfigure(0, weight=0)  # shift/alpha row
             key_frame.grid_rowconfigure(1, weight=1)  # primary
-            key_frame.grid_rowconfigure(2, weight=0)  # alpha
-            key_frame.grid_columnconfigure(0, weight=1)
-            # Shift label (tiny, yellow, top)
+            key_frame.grid_columnconfigure(0, weight=1)  # shift left
+            key_frame.grid_columnconfigure(1, weight=1)  # alpha right
+            # Shift label (tiny, yellow, top-left)
             if shift:
                 tk.Label(key_frame, text=shift, bg=bg, fg="#cc8800",
-                         font=("Segoe UI", 6)).grid(row=0, column=0, sticky="n", pady=(1, 0))
-            # Primary label (large, black, center)
-            tk.Label(key_frame, text=primary, bg=bg, fg="#111",
-                     font=("Segoe UI", 10, "bold" if is_digit_row else "normal")).grid(row=1, column=0, sticky="nsew")
-            # Alpha label (tiny, blue, bottom)
+                         font=("Segoe UI", 6)).grid(row=0, column=0, sticky="nw", padx=(2, 0), pady=(1, 0))
+            # Alpha label (tiny, blue, top-right)
             if alpha:
                 tk.Label(key_frame, text=alpha, bg=bg, fg="#0066cc",
-                         font=("Segoe UI", 6)).grid(row=2, column=0, sticky="s", pady=(0, 1))
+                         font=("Segoe UI", 6)).grid(row=0, column=1, sticky="ne", padx=(0, 2), pady=(1, 0))
+            # Primary label (large, black, center bottom)
+            tk.Label(key_frame, text=primary, bg=bg, fg="#111",
+                     font=("Segoe UI", 10, "bold" if is_digit_row else "normal")).grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(0, 2))
             # Make frame clickable
             key_frame.bind("<ButtonPress-1>", lambda e, n=name: self.press(n))
             key_frame.bind("<ButtonRelease-1>", lambda e, n=name: self.release(n))
