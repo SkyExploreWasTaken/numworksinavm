@@ -171,26 +171,25 @@ class Viewer:
         self.root.resizable(True, True)
         self.scale = args.scale
 
-        # Main container - centers content vertically and horizontally
+        # Fixed screen size at configured scale (e.g. 640x480 at scale=2)
+        self.screen_w = 320 * self.scale
+        self.screen_h = 240 * self.scale
+
+        # Main container - does NOT expand, just holds content centered
         container = tk.Frame(self.root, bg="#2b2b2b")
-        container.pack(expand=True, fill="both", padx=12, pady=12)
+        container.pack(padx=12, pady=12)
 
-        # Screen frame - maintains 4:3 aspect ratio, expands to fill available space
-        self.screen_frame = tk.Frame(container, bg="black", bd=0)
-        self.screen_frame.pack(pady=(0, 8), expand=True, fill="both")
+        # Screen frame - FIXED size, maintains 4:3
+        self.screen_frame = tk.Frame(container, bg="black", bd=0, width=self.screen_w, height=self.screen_h)
+        self.screen_frame.pack(pady=(0, 8))
+        self.screen_frame.pack_propagate(False)  # don't shrink
 
-        # Use a Canvas for the screen - fills screen_frame, centers image
+        # Canvas fills screen_frame, centers image
         self.canvas = tk.Canvas(self.screen_frame, bg="black", bd=0, highlightthickness=0)
         self.canvas.pack(expand=True, fill="both")
-        # Force 4:3 aspect ratio on screen_frame
+        # Force 4:3 aspect ratio on screen_frame when user resizes window
         self.screen_frame.bind("<Configure>", self._on_screen_resize)
         self._canvas_image_id = None
-
-        # Set initial screen frame size to scaled LCD (640x480 at scale=2)
-        init_w = 320 * self.scale
-        init_h = 240 * self.scale
-        self.screen_frame.configure(width=init_w, height=init_h)
-        self.canvas.configure(width=init_w, height=init_h)
 
         # Status label (below screen)
         self.status = tk.Label(container, text="connecting...", fg="#ccc", bg="#2b2b2b", font=("Segoe UI", 9))
@@ -222,21 +221,44 @@ class Viewer:
         self.photo = None
         self.shown_version = None
 
-        # Initial size: screen at scale (e.g. 640x480) + keypad + bar + padding
-        screen_w = 320 * self.scale
-        screen_h = 240 * self.scale
-        self.root.update_idletasks()  # let keypad/bar measure
+        # Let everything measure, then set window size to fit exactly
+        self.root.update_idletasks()
         keypad_w = pad.winfo_reqwidth()
         keypad_h = pad.winfo_reqheight()
         bar_h = bar.winfo_reqheight()
-        min_w = max(screen_w, keypad_w) + 24  # container padding
-        min_h = screen_h + keypad_h + bar_h + 60  # status + spacing
+        min_w = max(self.screen_w, keypad_w) + 24
+        min_h = self.screen_h + keypad_h + bar_h + 60
         self.root.minsize(min_w, min_h)
         self.root.geometry(f"{min_w}x{min_h}")
 
     def _on_screen_resize(self, event):
         """Maintain 4:3 aspect ratio for the screen frame and re-center image."""
-        # Constrain to 4:3: if too wide, reduce width; if too tall, reduce height
+        # Only act on screen_frame resize (not canvas)
+        if event.widget != self.screen_frame:
+            return
+        # Constrain to 4:3
+        w = event.width
+        h = event.height
+        target_h = w * 3 // 4
+        target_w = h * 4 // 3
+
+        if h > target_h:
+            new_h = target_h
+            new_w = w
+        elif w > target_w:
+            new_w = target_w
+            new_h = h
+        else:
+            new_w, new_h = w, h
+
+        if new_w != w or new_h != h:
+            self.screen_frame.configure(width=new_w, height=new_h)
+            # Re-center image on canvas
+            if self.photo is not None and self._canvas_image_id is not None:
+                cw = self.canvas.winfo_width()
+                ch = self.canvas.winfo_height()
+                if cw > 1 and ch > 1:
+                    self.canvas.coords(self._canvas_image_id, cw // 2, ch // 2)
         w = event.width
         h = event.height
         target_h = w * 3 // 4
