@@ -179,9 +179,12 @@ class Viewer:
         container = tk.Frame(self.root, bg="#2b2b2b")
         container.pack(padx=12, pady=12)
 
+        # Screen with subtle bezel frame
+        screen_bezel = tk.Frame(container, bg="#1a1a1a", bd=0)
+        screen_bezel.pack(pady=(0, 8))
         # Screen frame - FIXED size, maintains 4:3
-        self.screen_frame = tk.Frame(container, bg="black", bd=0, width=self.screen_w, height=self.screen_h)
-        self.screen_frame.pack(pady=(0, 8))
+        self.screen_frame = tk.Frame(screen_bezel, bg="black", bd=0, width=self.screen_w, height=self.screen_h)
+        self.screen_frame.pack(padx=3, pady=3)
         self.screen_frame.pack_propagate(False)  # don't shrink
 
         # Canvas fills screen_frame, centers image
@@ -192,27 +195,33 @@ class Viewer:
         self._canvas_image_id = None
 
         # Status label (below screen)
-        self.status = tk.Label(container, text="connecting...", fg="#ccc", bg="#2b2b2b", font=("Segoe UI", 9))
-        self.status.pack(pady=(0, 8))
+        self.status = tk.Label(container, text="connecting...", fg="#aaa", bg="#2b2b2b", font=("Segoe UI", 8))
+        self.status.pack(pady=(0, 10))
 
         # Keypad frame - natural width, centered
         pad = tk.Frame(container, bg="#2b2b2b")
         pad.pack(pady=8)
         for label, name, row, col, span in KEYPAD:
+            # Visual distinction: function rows (0-5) vs digit rows (6-9)
+            is_digit_row = row >= 6
+            bg = "#e8e8e8" if is_digit_row else "#cccccc"
+            active_bg = "#d0d0d0" if is_digit_row else "#b8b8b8"
             b = tk.Label(pad, text=label, width=7 * span, height=2, relief="raised", bd=2,
-                         bg="#f2f2f2" if row >= 6 else "#d9d9d9", fg="#222", font=("Segoe UI", 10))
-            b.grid(row=row, column=col, columnspan=span, padx=2, pady=2)
+                         bg=bg, fg="#111", font=("Segoe UI", 10, "bold" if is_digit_row else "normal"),
+                         activebackground=active_bg)
+            b.grid(row=row, column=col, columnspan=span, padx=1, pady=1)
             b.bind("<ButtonPress-1>", lambda e, n=name, w=b: self.press(n, w))
             b.bind("<ButtonRelease-1>", lambda e, n=name, w=b: self.release(n, w))
 
         # Button bar - natural width, centered
         bar = tk.Frame(container, bg="#2b2b2b")
         bar.pack(pady=(8, 0))
-        tk.Button(bar, text="Screenshot", command=self.screenshot).pack(side="left", padx=4)
-        self.usb_btn = tk.Button(bar, text="Plug USB cable", command=self.toggle_usb)
+        btn_style = {"font": ("Segoe UI", 8), "bd": 1, "padx": 8, "pady": 3}
+        tk.Button(bar, text="Screenshot", command=self.screenshot, **btn_style).pack(side="left", padx=4)
+        self.usb_btn = tk.Button(bar, text="Plug USB cable", command=self.toggle_usb, **btn_style)
         self.usb_btn.pack(side="left", padx=4)
         self.usb_plugged = False
-        tk.Button(bar, text="Power off (save state)", command=self.power_off).pack(side="left", padx=4)
+        tk.Button(bar, text="Power off", command=self.power_off, **btn_style).pack(side="left", padx=4)
 
         self.held = set()
         self.root.bind("<KeyPress>", self.on_key_down)
