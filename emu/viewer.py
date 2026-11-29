@@ -175,16 +175,22 @@ class Viewer:
         container = tk.Frame(self.root, bg="#2b2b2b")
         container.pack(expand=True, fill="both", padx=12, pady=12)
 
-        # Screen frame - maintains 4:3 aspect ratio
+        # Screen frame - maintains 4:3 aspect ratio, expands to fill available space
         self.screen_frame = tk.Frame(container, bg="black", bd=0)
-        self.screen_frame.pack(pady=(0, 8))
+        self.screen_frame.pack(pady=(0, 8), expand=True, fill="both")
 
-        # Use a Canvas for the screen - better for centering/scaling images
+        # Use a Canvas for the screen - fills screen_frame, centers image
         self.canvas = tk.Canvas(self.screen_frame, bg="black", bd=0, highlightthickness=0)
-        self.canvas.pack()
+        self.canvas.pack(expand=True, fill="both")
         # Force 4:3 aspect ratio on screen_frame
         self.screen_frame.bind("<Configure>", self._on_screen_resize)
         self._canvas_image_id = None
+
+        # Set initial screen frame size to scaled LCD (640x480 at scale=2)
+        init_w = 320 * self.scale
+        init_h = 240 * self.scale
+        self.screen_frame.configure(width=init_w, height=init_h)
+        self.canvas.configure(width=init_w, height=init_h)
 
         # Status label (below screen)
         self.status = tk.Label(container, text="connecting...", fg="#ccc", bg="#2b2b2b", font=("Segoe UI", 9))
