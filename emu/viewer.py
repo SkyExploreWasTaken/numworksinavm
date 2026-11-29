@@ -171,51 +171,43 @@ class Viewer:
         self.root.resizable(True, True)
         self.scale = args.scale
 
-        # Grid layout: 3 rows (screen, keypad, button bar), 1 column
-        self.root.grid_rowconfigure(0, weight=1)   # screen expands
-        self.root.grid_rowconfigure(1, weight=0)   # keypad fixed
-        self.root.grid_rowconfigure(2, weight=0)   # bar fixed
-        self.root.grid_columnconfigure(0, weight=1)
+        # Main container - centers content vertically and horizontally
+        container = tk.Frame(self.root, bg="#2b2b2b")
+        container.pack(expand=True, fill="both", padx=12, pady=12)
 
         # Screen frame - maintains 4:3 aspect ratio
-        self.screen_frame = tk.Frame(self.root, bg="black", bd=0)
-        self.screen_frame.grid(row=0, column=0, sticky="nsew", padx=12, pady=(12, 6))
-        self.screen_frame.grid_rowconfigure(0, weight=1)
-        self.screen_frame.grid_columnconfigure(0, weight=1)
+        self.screen_frame = tk.Frame(container, bg="black", bd=0)
+        self.screen_frame.pack(pady=(0, 8))
 
         # Use a Canvas for the screen - better for centering/scaling images
         self.canvas = tk.Canvas(self.screen_frame, bg="black", bd=0, highlightthickness=0)
-        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.canvas.pack()
         # Force 4:3 aspect ratio on screen_frame
         self.screen_frame.bind("<Configure>", self._on_screen_resize)
         self._canvas_image_id = None
 
-        # Status label (overlaid or below screen)
-        self.status = tk.Label(self.root, text="connecting...", fg="#ccc", bg="#2b2b2b", font=("Segoe UI", 9))
-        self.status.grid(row=0, column=0, sticky="s", pady=(0, 8))
+        # Status label (below screen)
+        self.status = tk.Label(container, text="connecting...", fg="#ccc", bg="#2b2b2b", font=("Segoe UI", 9))
+        self.status.pack(pady=(0, 8))
 
-        # Keypad frame
-        pad = tk.Frame(self.root, bg="#2b2b2b")
-        pad.grid(row=1, column=0, sticky="ew", padx=12, pady=8)
-        for c in range(6):
-            pad.grid_columnconfigure(c, weight=1)
+        # Keypad frame - natural width, centered
+        pad = tk.Frame(container, bg="#2b2b2b")
+        pad.pack(pady=8)
         for label, name, row, col, span in KEYPAD:
             b = tk.Label(pad, text=label, width=7 * span, height=2, relief="raised", bd=2,
                          bg="#f2f2f2" if row >= 6 else "#d9d9d9", fg="#222", font=("Segoe UI", 10))
-            b.grid(row=row, column=col, columnspan=span, padx=2, pady=2, sticky="nsew")
+            b.grid(row=row, column=col, columnspan=span, padx=2, pady=2)
             b.bind("<ButtonPress-1>", lambda e, n=name, w=b: self.press(n, w))
             b.bind("<ButtonRelease-1>", lambda e, n=name, w=b: self.release(n, w))
 
-        # Button bar
-        bar = tk.Frame(self.root, bg="#2b2b2b")
-        bar.grid(row=2, column=0, sticky="ew", pady=(0, 10))
-        for c in range(3):
-            bar.grid_columnconfigure(c, weight=1)
-        tk.Button(bar, text="Screenshot", command=self.screenshot).grid(row=0, column=0, padx=4)
+        # Button bar - natural width, centered
+        bar = tk.Frame(container, bg="#2b2b2b")
+        bar.pack(pady=(8, 0))
+        tk.Button(bar, text="Screenshot", command=self.screenshot).pack(side="left", padx=4)
         self.usb_btn = tk.Button(bar, text="Plug USB cable", command=self.toggle_usb)
-        self.usb_btn.grid(row=0, column=1, padx=4)
+        self.usb_btn.pack(side="left", padx=4)
         self.usb_plugged = False
-        tk.Button(bar, text="Power off (save state)", command=self.power_off).grid(row=0, column=2, padx=4)
+        tk.Button(bar, text="Power off (save state)", command=self.power_off).pack(side="left", padx=4)
 
         self.held = set()
         self.root.bind("<KeyPress>", self.on_key_down)
@@ -224,23 +216,45 @@ class Viewer:
         self.photo = None
         self.shown_version = None
 
-        # Initial minimum size (screen 320x240 at scale=2 + keypad + bar)
-        min_w = 320 * self.scale + 24  # padding
-        min_h = 240 * self.scale + 480  # screen + keypad(~380) + bar(~50) + padding
+        # Initial size: screen at scale (e.g. 640x480) + keypad + bar + padding
+        screen_w = 320 * self.scale
+        screen_h = 240 * self.scale
+        self.root.update_idletasks()  # let keypad/bar measure
+        keypad_w = pad.winfo_reqwidth()
+        keypad_h = pad.winfo_reqheight()
+        bar_h = bar.winfo_reqheight()
+        min_w = max(screen_w, keypad_w) + 24  # container padding
+        min_h = screen_h + keypad_h + bar_h + 60  # status + spacing
         self.root.minsize(min_w, min_h)
-        # Start at a reasonable default size
         self.root.geometry(f"{min_w}x{min_h}")
 
     def _on_screen_resize(self, event):
         """Maintain 4:3 aspect ratio for the screen frame and re-center image."""
+        # Constrain to 4:3: if too wide, reduce width; if too tall, reduce height
         w = event.width
-        h = w * 3 // 4
-        if h != event.height:
-            self.screen_frame.configure(height=h)
-        # Re-center image on canvas resize
-        if self.photo is not None and self._canvas_image_id is not None:
-            cw = self.canvas.winfo_width()
-            ch = self.canvas.winfo_height()
+        h = event.height
+        target_h = w * 3 // 4
+        target_w = h * 4 // 3
+
+        if h > target_h:
+            # Too tall - constrain height
+            new_h = target_h
+            new_w = w
+        elif w > target_w:
+            # Too wide - constrain width
+            new_w = target_w
+            new_h = h
+        else:
+            new_w, new_h = w, h
+
+        if new_w != w or new_h != h:
+            self.screen_frame.configure(width=new_w, height=new_h)
+            # Re-center image
+            if self.photo is not None and self._canvas_image_id is not None:
+                cw = self.canvas.winfo_width()
+                ch = self.canvas.winfo_height()
+                if cw > 1 and ch > 1:
+                    self.canvas.coords(self._canvas_image_id, cw // 2, ch // 2)
             if cw > 1 and ch > 1:
                 self.canvas.coords(self._canvas_image_id, cw // 2, ch // 2)
 
