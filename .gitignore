@@ -13,6 +13,11 @@ emu/renode.config*
 tools/renode/
 tools/dfu-util/
 tools/usbip-win2/
+tools/msys64/
+tools/qemu-src/
+tools/qemu-build/
+qemu/bin/
+qemu/logs/
 .venv/
 __pycache__/
 *.i64

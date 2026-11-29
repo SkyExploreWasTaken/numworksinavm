@@ -78,6 +78,12 @@ Windows firewall. Never attach the VM while a real calculator is plugged in if b
 same serial number (`connect-usb` refuses to). Everything else in this project only reads or
 writes files inside its own folder.
 
+## QEMU Backend (Fast Mode)
+
+For full-speed execution of 3rd-party `.nwa` apps and fast ~0.5 s cold boots, an experimental native-JIT **QEMU `v11.1.4` (`cortex-m7`, `-machine n0120`)** backend is included under [`qemu/`](qemu/README.md), complete with ST7789V LCD + `emu/viewer.py` frontend, keypad, `OnOff` STOP-mode suspend/wake, and DesignWare USB OTG HS + loopback-only (`127.0.0.1`) USB/IP v1.1.1 server.
+
+See [qemu/README.md](qemu/README.md) for setup, build, launch, and test instructions.
+
 ## Timing (fidelity)
 
 Behaviour is faithful; timing is close but not cycle-exact. By default, flash program/erase
