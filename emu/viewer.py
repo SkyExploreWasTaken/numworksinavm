@@ -23,26 +23,34 @@ from pathlib import Path
 W, H = 320, 240
 
 # (primary, shift, alpha, key name, row, column, column span) on the N0120 face.
-# shift = yellow (2nd), alpha = blue (alpha mode)
+# shift = yellow (2nd/Shift), alpha = blue (Alpha mode)
+# Based on physical N0120 keyboard: shift labels above primary, alpha labels below
 KEYPAD = [
-    # navigation block
+    # navigation block (row 0-1) - no shift/alpha
     ("Home", "", "", "Home", 0, 0, 1), ("On/Off", "", "", "OnOff", 0, 1, 1),
     ("◀", "", "", "Left", 1, 2, 1), ("▲", "", "", "Up", 0, 3, 1), ("▼", "", "", "Down", 2, 3, 1), ("▶", "", "", "Right", 1, 4, 1),
     ("OK", "", "", "OK", 0, 5, 1), ("Back", "", "", "Back", 1, 5, 1),
-    # function rows
-    ("shift", "CAPS", "", "Shift", 3, 0, 1), ("alpha", "a/A", "", "Alpha", 3, 1, 1), ("x,n,t", "θ", "x", "XNT", 3, 2, 1),
-    ("var", "sto→", "a", "Var", 3, 3, 1), ("toolbox", "catalog", "", "Toolbox", 3, 4, 1), ("⌫", "DEL", "", "Backspace", 3, 5, 1),
+    # row 3: shift, alpha, x,n,t, var, toolbox, backspace
+    ("shift", "CAPS", "", "Shift", 3, 0, 1), ("alpha", "a/A", "", "Alpha", 3, 1, 1),
+    ("x,n,t", "θ", "x", "XNT", 3, 2, 1),
+    ("var", "sto→", "a", "Var", 3, 3, 1),
+    ("toolbox", "catalog", "", "Toolbox", 3, 4, 1), ("⌫", "DEL", "", "Backspace", 3, 5, 1),
+    # row 4: eˣ, ln, log, i, ,, xʸ
     ("eˣ", "10ˣ", "", "Exp", 4, 0, 1), ("ln", "e", "", "Ln", 4, 1, 1), ("log", "log₂", "", "Log", 4, 2, 1),
     ("i", "", "", "Imaginary", 4, 3, 1), (",", "", "", "Comma", 4, 4, 1), ("xʸ", "", "", "Power", 4, 5, 1),
+    # row 5: sin, cos, tan, π, √, x²
     ("sin", "sin⁻¹", "", "Sine", 5, 0, 1), ("cos", "cos⁻¹", "", "Cosine", 5, 1, 1), ("tan", "tan⁻¹", "", "Tangent", 5, 2, 1),
     ("π", "", "", "Pi", 5, 3, 1), ("√", "∛", "", "Sqrt", 5, 4, 1), ("x²", "", "", "Square", 5, 5, 1),
-    # digits block
+    # row 6: 7, 8, 9, (, )
     ("7", "M", "M", "Seven", 6, 0, 1), ("8", "", "N", "Eight", 6, 1, 1), ("9", "", "P", "Nine", 6, 2, 1),
     ("(", "", "", "LeftParenthesis", 6, 3, 1), (")", "", "", "RightParenthesis", 6, 4, 2),
+    # row 7: 4, 5, 6, ×, ÷
     ("4", "", "S", "Four", 7, 0, 1), ("5", "", "T", "Five", 7, 1, 1), ("6", "", "U", "Six", 7, 2, 1),
     ("×", "", "", "Multiplication", 7, 3, 1), ("÷", "", "", "Division", 7, 4, 2),
+    # row 8: 1, 2, 3, +, -
     ("1", "", "V", "One", 8, 0, 1), ("2", "", "W", "Two", 8, 1, 1), ("3", "", "X", "Three", 8, 2, 1),
     ("+", "", "", "Plus", 8, 3, 1), ("−", "", "", "Minus", 8, 4, 2),
+    # row 9: 0, ., ×10ˣ, Ans, EXE
     ("0", "", "Y", "Zero", 9, 0, 1), (".", "", "Z", "Dot", 9, 1, 1), ("×10ˣ", "", "␣", "EE", 9, 2, 1),
     ("Ans", "", "␣", "Ans", 9, 3, 1), ("EXE", "", "", "EXE", 9, 4, 2),
 ]
@@ -208,20 +216,28 @@ class Viewer:
             # Key frame with raised border
             key_frame = tk.Frame(pad, bg=bg, relief="raised", bd=2)
             key_frame.grid(row=row, column=col, columnspan=span, padx=1, pady=1, sticky="nsew")
-            # Primary label (large, black)
-            tk.Label(key_frame, text=primary, bg=bg, fg="#111",
-                     font=("Segoe UI", 11, "bold" if is_digit_row else "normal")).pack(pady=(2, 0))
-            # Shift label (small, yellow/orange)
+            # Use grid for compact 3-row layout: shift (top), primary (center), alpha (bottom)
+            key_frame.grid_rowconfigure(0, weight=0)  # shift
+            key_frame.grid_rowconfigure(1, weight=1)  # primary
+            key_frame.grid_rowconfigure(2, weight=0)  # alpha
+            key_frame.grid_columnconfigure(0, weight=1)
+            # Shift label (tiny, yellow, top)
             if shift:
                 tk.Label(key_frame, text=shift, bg=bg, fg="#cc8800",
-                         font=("Segoe UI", 7)).pack()
-            # Alpha label (small, blue)
+                         font=("Segoe UI", 6)).grid(row=0, column=0, sticky="n", pady=(1, 0))
+            # Primary label (large, black, center)
+            tk.Label(key_frame, text=primary, bg=bg, fg="#111",
+                     font=("Segoe UI", 10, "bold" if is_digit_row else "normal")).grid(row=1, column=0, sticky="nsew")
+            # Alpha label (tiny, blue, bottom)
             if alpha:
                 tk.Label(key_frame, text=alpha, bg=bg, fg="#0066cc",
-                         font=("Segoe UI", 7)).pack(pady=(0, 2))
+                         font=("Segoe UI", 6)).grid(row=2, column=0, sticky="s", pady=(0, 1))
             # Make frame clickable
             key_frame.bind("<ButtonPress-1>", lambda e, n=name: self.press(n))
             key_frame.bind("<ButtonRelease-1>", lambda e, n=name: self.release(n))
+            for child in key_frame.winfo_children():
+                child.bind("<ButtonPress-1>", lambda e, n=name: self.press(n))
+                child.bind("<ButtonRelease-1>", lambda e, n=name: self.release(n))
 
         # Button bar - natural width, centered
         bar = tk.Frame(container, bg="#2b2b2b")
