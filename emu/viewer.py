@@ -230,8 +230,6 @@ class Viewer:
             bar_h = bar.winfo_reqheight()
             min_w = max(self.screen_w, keypad_w) + 24
             min_h = self.screen_h + keypad_h + bar_h + 60
-            print(f"DEBUG: screen={self.screen_w}x{self.screen_h}, keypad={keypad_w}x{keypad_h}, bar_h={bar_h}")
-            print(f"DEBUG: setting minsize={min_w}x{min_h}")
             self.root.minsize(min_w, min_h)
             self.root.geometry(f"{min_w}x{min_h}")
             # Force position center screen

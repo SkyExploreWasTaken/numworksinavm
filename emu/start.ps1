@@ -56,9 +56,9 @@ if (-not $Cold -and (Test-Path $snapshot)) {
     $lines += "include @$r/emu/boot.resc"
     if ($FastBoot) { $lines += "include @$r/emu/fastboot.resc" }
 }
-$scale = if ($RealFlashTiming) { '100' } else { '10' }
-$lines += "octospi1 BusyTimePercent $scale"          # also applied after a resume (the snapshot keeps the old value)
-$lines += "flashController BusyTimePercent $scale"
+$flashTiming = if ($RealFlashTiming) { '100' } else { '10' }
+$lines += "octospi1 BusyTimePercent $flashTiming"          # also applied after a resume (the snapshot keeps the old value)
+$lines += "flashController BusyTimePercent $flashTiming"
 $lines += "emulation CreateUSBIPServer $UsbIpPort `"usb`""
 $lines += 'host.usb Register sysbus.usb1'
 $lines += "lcd StartFrontendServer $FrontendPort"
