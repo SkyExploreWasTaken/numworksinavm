@@ -233,7 +233,17 @@ try {
         $l = (Invoke-Tool $dfuUtil @('-l') 60).Out
         $alts = @($l -split "`n" | Where-Object { $_ -match 'Found DFU: \[0483:a291\]' })
         $alts | ForEach-Object { Say ("   " + $_.Trim()) }
-        if (($l -match '@Flash/0x90') -and ($l -match '@SRAM/0x24000000')) { Ok 'dfu-util sees both DFU alternate settings (Flash and SRAM)' }
+        if (($l -match '@Flash/0x90') -and ($l -match '@SRAM/0x24000000')) {
+            Ok 'dfu-util sees both DFU alternate settings (Flash and SRAM)'
+        }
+        elseif ($l -match 'LIBUSB_ERROR_NOT_SUPPORTED|Cannot open DFU device') {
+            Warn 'dfu-util cannot access DFU interface (LIBUSB_ERROR_NOT_SUPPORTED)'
+            Say '   This can happen if Windows installed a generic driver that blocks libusb from the DFU interface.'
+            Say '   Fix: run Zadig (https://zadig.akeo.ie/), select "NumWorks Calculator",'
+            Say '   choose "WinUSB" or "libusbK" driver, and click "Install Driver".'
+            Say '   Then run connect-usb.cmd again.'
+            Fail 'dfu-util' "dfu-util -l failed: $l"
+        }
         else { Fail 'dfu-util' "dfu-util -l does not show both alternate settings:`n$l" }
     } else { Warn "dfu-util not found at $dfuUtil, skipped" }
     # Re-attach watcher: when the calculator resets itself (end of an update, ...) it leaves the
