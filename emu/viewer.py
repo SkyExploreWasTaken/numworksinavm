@@ -24,12 +24,17 @@ W, H = 320, 240
 
 # (primary, shift, alpha, key name, row, column, column span) on the N0120 face.
 # shift = yellow (2nd/Shift), alpha = blue (Alpha mode)
-# Based on physical N0120 keyboard: shift labels above primary, alpha labels below
+# Layout matches physical N0120: 10 rows × 6 cols, with navigation at top
 KEYPAD = [
-    # navigation block (row 0-1) - no shift/alpha
+    # row 0: Home, On/Off, (gap), Up, OK
     ("Home", "", "", "Home", 0, 0, 1), ("On/Off", "", "", "OnOff", 0, 1, 1),
-    ("◀", "", "", "Left", 1, 2, 1), ("▲", "", "", "Up", 0, 3, 1), ("▼", "", "", "Down", 2, 3, 1), ("▶", "", "", "Right", 1, 4, 1),
-    ("OK", "", "", "OK", 0, 5, 1), ("Back", "", "", "Back", 1, 5, 1),
+    ("", "", "", "None", 0, 2, 1), ("▲", "", "", "Up", 0, 3, 1), ("OK", "", "", "OK", 0, 5, 1),
+    # row 1: (gap), (gap), Left, (gap), Right, Back
+    ("", "", "", "None", 1, 0, 1), ("", "", "", "None", 1, 1, 1),
+    ("◀", "", "", "Left", 1, 2, 1), ("", "", "", "None", 1, 3, 1), ("▶", "", "", "Right", 1, 4, 1), ("Back", "", "", "Back", 1, 5, 1),
+    # row 2: (gap), (gap), (gap), Down, (gap), (gap)
+    ("", "", "", "None", 2, 0, 1), ("", "", "", "None", 2, 1, 1),
+    ("", "", "", "None", 2, 2, 1), ("▼", "", "", "Down", 2, 3, 1), ("", "", "", "None", 2, 4, 1), ("", "", "", "None", 2, 5, 1),
     # row 3: shift, alpha, x,n,t, var, toolbox, backspace
     ("shift", "CAPS", "", "Shift", 3, 0, 1), ("alpha", "a/A", "", "Alpha", 3, 1, 1),
     ("x,n,t", "θ", "x", "XNT", 3, 2, 1),
@@ -42,17 +47,17 @@ KEYPAD = [
     ("sin", "sin⁻¹", "", "Sine", 5, 0, 1), ("cos", "cos⁻¹", "", "Cosine", 5, 1, 1), ("tan", "tan⁻¹", "", "Tangent", 5, 2, 1),
     ("π", "", "", "Pi", 5, 3, 1), ("√", "∛", "", "Sqrt", 5, 4, 1), ("x²", "", "", "Square", 5, 5, 1),
     # row 6: 7, 8, 9, (, )
-    ("7", "M", "M", "Seven", 6, 0, 1), ("8", "", "N", "Eight", 6, 1, 1), ("9", "", "P", "Nine", 6, 2, 1),
+    ("7", "M", "M", "Seven", 6, 0, 1), ("8", "SIN", "N", "Eight", 6, 1, 1), ("9", "COS", "P", "Nine", 6, 2, 1),
     ("(", "", "", "LeftParenthesis", 6, 3, 1), (")", "", "", "RightParenthesis", 6, 4, 2),
     # row 7: 4, 5, 6, ×, ÷
-    ("4", "", "S", "Four", 7, 0, 1), ("5", "", "T", "Five", 7, 1, 1), ("6", "", "U", "Six", 7, 2, 1),
+    ("4", "TAN", "S", "Four", 7, 0, 1), ("5", "√", "T", "Five", 7, 1, 1), ("6", "x²", "U", "Six", 7, 2, 1),
     ("×", "", "", "Multiplication", 7, 3, 1), ("÷", "", "", "Division", 7, 4, 2),
     # row 8: 1, 2, 3, +, -
-    ("1", "", "V", "One", 8, 0, 1), ("2", "", "W", "Two", 8, 1, 1), ("3", "", "X", "Three", 8, 2, 1),
+    ("1", "π", "V", "One", 8, 0, 1), ("2", "e", "W", "Two", 8, 1, 1), ("3", "i", "X", "Three", 8, 2, 1),
     ("+", "", "", "Plus", 8, 3, 1), ("−", "", "", "Minus", 8, 4, 2),
     # row 9: 0, ., ×10ˣ, Ans, EXE
-    ("0", "", "Y", "Zero", 9, 0, 1), (".", "", "Z", "Dot", 9, 1, 1), ("×10ˣ", "", "␣", "EE", 9, 2, 1),
-    ("Ans", "", "␣", "Ans", 9, 3, 1), ("EXE", "", "", "EXE", 9, 4, 2),
+    ("0", "(", "Y", "Zero", 9, 0, 1), (".", ")", "Z", "Dot", 9, 1, 1), ("×10ˣ", "EE", "␣", "EE", 9, 2, 1),
+    ("Ans", "=", "␣", "Ans", 9, 3, 1), ("EXE", "", "", "EXE", 9, 4, 2),
 ]
 
 PC_KEYS = {
@@ -211,6 +216,8 @@ class Viewer:
         pad = tk.Frame(container, bg="#2b2b2b")
         pad.pack(pady=8)
         for primary, shift, alpha, name, row, col, span in KEYPAD:
+            if name == "None":
+                continue  # empty cell in navigation area
             is_digit_row = row >= 6
             bg = "#e8e8e8" if is_digit_row else "#cccccc"
             # Key frame with raised border
