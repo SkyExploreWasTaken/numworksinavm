@@ -66,6 +66,9 @@ board: Miscellaneous.N0120_Board @ sysbus 0x5FFFFFE0
     adc1: adc1
     lcd: lcd
 
+kbd:
+    Board: board
+
 // USB OTG HS (device mode): fork of Renode's DesignWare model with N0120 fixes (see NOTES.md).
 usb1: USB.N0120_DesignWare_USB_OTG @ sysbus 0x40040000
     -> nvic@77

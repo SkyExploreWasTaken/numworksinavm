@@ -196,6 +196,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
 
         // HSE crystal frequency (unknown for the N0120; only used if firmware selects HSE).
         public double HseHz { get; set; } = 8e6;
+        public N0120_Board Board { get; set; }
 
         public string Keys() { return string.Join(" ", KeyNames.Keys); }
 
@@ -230,6 +231,10 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             pressed[index / nc, index % nc] = down;
             this.Log(LogLevel.Info, "Key {0} (row {1}, col {2}) {3}", key, index / nc, index % nc, down ? "pressed" : "released");
             Update();
+            if(index == 1 * nc + 2)
+            {
+                Board?.NotifyExtiEvent(0);
+            }
         }
 
         private int Find(int i)

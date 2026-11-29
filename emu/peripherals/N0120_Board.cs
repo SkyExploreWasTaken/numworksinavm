@@ -12,6 +12,7 @@ using Antmicro.Renode.Core;
 using Antmicro.Renode.Logging;
 using Antmicro.Renode.Peripherals.Analog;
 using Antmicro.Renode.Peripherals.Bus;
+using Antmicro.Renode.Peripherals.CPU;
 using Antmicro.Renode.Peripherals.GPIOPort;
 using Antmicro.Renode.Peripherals.Timers;
 using Antmicro.Renode.Peripherals.Video;
@@ -56,6 +57,9 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             pd3PrevHigh = false;
             pd3SeenHigh = false;
             pd3LowUs = 0;
+            extiEmr1 = 0;
+            extiEmr2 = 0;
+            extiEmr3 = 0;
             SetBacklightLevel(15);
             vbusPort?.OnGPIO(vbusPin, UsbPlugged);
             UpdateChargePin();
@@ -73,6 +77,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             UsbPlugged = true;
             vbusPort?.OnGPIO(vbusPin, true);
             UpdateChargePin();
+            NotifyExtiEvent(9);
         }
 
         public void UnplugUsb()
@@ -80,18 +85,21 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             UsbPlugged = false;
             vbusPort?.OnGPIO(vbusPin, false);
             UpdateChargePin();
+            NotifyExtiEvent(9);
         }
 
         public void SetCharging(bool charging)
         {
             chargingOverride = charging;
             UpdateChargePin();
+            NotifyExtiEvent(10);
         }
 
         public void ClearChargingOverride()
         {
             chargingOverride = null;
             UpdateChargePin();
+            NotifyExtiEvent(10);
         }
 
         public uint MergePortCIdr(uint idr)
@@ -156,13 +164,21 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 pd3PrevOutput = false;
                 pd3PrevHigh = false;
                 backlightOffTimer.Enabled = false;
+                if(pd3SeenHigh) { SetBacklightLevel(0); }
                 return;
             }
             if(!pd3PrevOutput)
             {
                 pd3PrevOutput = true;
                 pd3PrevHigh = high;
-                if(high) { pd3SeenHigh = true; }
+                if(high)
+                {
+                    if(pd3SeenHigh && backlightLevel == 0)
+                    {
+                        SetBacklightLevel(15);
+                    }
+                    pd3SeenHigh = true;
+                }
                 return;
             }
             if(high == pd3PrevHigh) { return; }
@@ -305,6 +321,47 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             UniqueId = BitConverter.ToString(uid).Replace("-", "");
         }
 
+        // ---- EXTI CPUEMR1..3 (WFE wake-up events) -------------------------------------------
+        // Renode's STM32H7_EXTI ignores EventMask1/2/3 (0x84/0x94/0xA4) and never signals
+        // CortexM.SetEventFlag(). Epsilon arms EXTI_CPUEMR1 bits 0 (OnOff), 9 (VBUS), 10 (charge)
+        // before entering STOP/WFE, so we shadow those masks and pulse the CPU event flag.
+        public uint OnExtiRead(long offset, uint value)
+        {
+            switch(offset)
+            {
+                case 0x84: return extiEmr1;
+                case 0x94: return extiEmr2;
+                case 0xA4: return extiEmr3;
+                default: return value;
+            }
+        }
+
+        public void OnExtiWrite(long offset, uint value)
+        {
+            switch(offset)
+            {
+                case 0x84: extiEmr1 = value; break;
+                case 0x94: extiEmr2 = value; break;
+                case 0xA4: extiEmr3 = value; break;
+            }
+        }
+
+        public void NotifyExtiEvent(int line)
+        {
+            bool enabled = false;
+            if(line >= 0 && line < 32) { enabled = (extiEmr1 & (1u << line)) != 0; }
+            else if(line >= 32 && line < 64) { enabled = (extiEmr2 & (1u << (line - 32))) != 0; }
+            else if(line >= 64 && line < 96) { enabled = (extiEmr3 & (1u << (line - 64))) != 0; }
+            if(!enabled) { return; }
+            foreach(var cpu in machine.SystemBus.GetCPUs())
+            {
+                if(cpu is CortexM cm)
+                {
+                    cm.SetEventFlag();
+                }
+            }
+        }
+
         private const ulong UniqueIdAddress = 0x1FF1E800;
         private const ulong Tim3Base = 0x40000400;
         private const ulong Tim1Base = 0x40010000;
@@ -320,6 +377,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private int batteryMillivolts = 4000;
         private int backlightLevel = 15;
         private uint portDModer, portDOdr;
+        private uint extiEmr1, extiEmr2, extiEmr3;
         private bool pd3PrevOutput, pd3PrevHigh, pd3SeenHigh;
         private ulong pd3LowUs;
     }

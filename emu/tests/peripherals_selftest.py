@@ -548,6 +548,30 @@ def test_board_and_adc1(mon):
     mon.write_u32(tim3 + TIM_SMCR, 0)
     mon.write_u32(tim1 + TIM_CR1, 0)
 
+    # EXTI_CPUEMR1 (0x58000084) shadow RMW persistence (OnOff=0, VBUS=9, charge=10 -> 0x601)
+    exti_cpuemr1 = 0x58000084
+    mon.write_u32(exti_cpuemr1, 0x00000001)
+    mon.write_u32(exti_cpuemr1, mon.read_u32(exti_cpuemr1) | 0x00000200)
+    mon.write_u32(exti_cpuemr1, mon.read_u32(exti_cpuemr1) | 0x00000400)
+    emr1 = mon.read_u32(exti_cpuemr1)
+    check(emr1 == 0x00000601, f"EXTI_CPUEMR1 RMW got 0x{emr1:X}, expected 0x601")
+
+    # BacklightLevel change bumps LCD frontend version so F <ver> pushes updated frame
+    mon.cmd("lcd StartFrontendServer 4494")
+    with socket.create_connection(("127.0.0.1", 4494), timeout=5) as s:
+        s.sendall(b"F\n")
+        head = recv_exact(s, 5)
+        check(head[:1] == b"F", f"Expected F header, got {head[:1]!r}")
+        _ = recv_exact(s, 320 * 240 * 3)
+        ver0 = int.from_bytes(head[1:5], "little")
+        mon.cmd("lcd BacklightLevel 0")
+        s.sendall(f"F {ver0}\n".encode())
+        head2 = recv_exact(s, 5)
+        check(head2[:1] == b"F", f"Expected F after BacklightLevel=0, got {head2[:1]!r}")
+        _ = recv_exact(s, 320 * 240 * 3)
+    mon.cmd("lcd BacklightLevel 15")
+    mon.cmd("lcd StopFrontendServer")
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -577,6 +601,8 @@ def main():
         'sysbus SetHookAfterPeripheralRead gpioPortC "value = self.GetMachine()[\'sysbus.board\'].MergePortCIdr(self.GetMachine()[\'sysbus.kbd\'].MergeIdr(value)) if offset == 0x10 else value"',
         'sysbus SetHookBeforePeripheralWrite gpioPortA "self.GetMachine()[\'sysbus.kbd\'].OnRowPortWrite(offset, value)"',
         'sysbus SetHookBeforePeripheralWrite gpioPortD "self.GetMachine()[\'sysbus.board\'].OnPortDWrite(offset, value)"',
+        'sysbus SetHookAfterPeripheralRead exti "value = self.GetMachine()[\'sysbus.board\'].OnExtiRead(offset, value)"',
+        'sysbus SetHookBeforePeripheralWrite exti "self.GetMachine()[\'sysbus.board\'].OnExtiWrite(offset, value)"',
         "cpu IsHalted true",
         "",
     ]), encoding="utf-8")

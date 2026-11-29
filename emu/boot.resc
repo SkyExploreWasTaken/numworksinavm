@@ -33,3 +33,5 @@ sysbus SetHookAfterPeripheralRead gpioPortC "value = self.GetMachine()['sysbus.b
 sysbus SetHookBeforePeripheralWrite nvic "self.Frequency = max(1, self.GetMachine()['sysbus.kbd'].CpuHz() // 8) if offset in (0x10, 0x14) else self.Frequency"
 sysbus SetHookBeforePeripheralWrite gpioPortA "self.GetMachine()['sysbus.kbd'].OnRowPortWrite(offset, value)"
 sysbus SetHookBeforePeripheralWrite gpioPortD "self.GetMachine()['sysbus.board'].OnPortDWrite(offset, value)"
+sysbus SetHookAfterPeripheralRead exti "value = self.GetMachine()['sysbus.board'].OnExtiRead(offset, value)"
+sysbus SetHookBeforePeripheralWrite exti "self.GetMachine()['sysbus.board'].OnExtiWrite(offset, value)"

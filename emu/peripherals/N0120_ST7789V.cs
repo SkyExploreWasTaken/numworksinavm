@@ -45,7 +45,15 @@ namespace Antmicro.Renode.Peripherals.Video
         public int BacklightLevel
         {
             get => backlightLevel;
-            set => backlightLevel = Math.Max(0, Math.Min(15, value));
+            set
+            {
+                int clamped = Math.Max(0, Math.Min(15, value));
+                if(clamped != backlightLevel)
+                {
+                    backlightLevel = clamped;
+                    Interlocked.Increment(ref pixelsWritten);
+                }
+            }
         }
 
         public void Reset()
