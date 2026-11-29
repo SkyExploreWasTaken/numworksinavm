@@ -222,14 +222,27 @@ class Viewer:
         self.shown_version = None
 
         # Let everything measure, then set window size to fit exactly
-        self.root.update_idletasks()
-        keypad_w = pad.winfo_reqwidth()
-        keypad_h = pad.winfo_reqheight()
-        bar_h = bar.winfo_reqheight()
-        min_w = max(self.screen_w, keypad_w) + 24
-        min_h = self.screen_h + keypad_h + bar_h + 60
-        self.root.minsize(min_w, min_h)
-        self.root.geometry(f"{min_w}x{min_h}")
+        # Defer until window is mapped so measurements are accurate
+        def set_initial_size():
+            self.root.update_idletasks()
+            keypad_w = pad.winfo_reqwidth()
+            keypad_h = pad.winfo_reqheight()
+            bar_h = bar.winfo_reqheight()
+            min_w = max(self.screen_w, keypad_w) + 24
+            min_h = self.screen_h + keypad_h + bar_h + 60
+            print(f"DEBUG: screen={self.screen_w}x{self.screen_h}, keypad={keypad_w}x{keypad_h}, bar_h={bar_h}")
+            print(f"DEBUG: setting minsize={min_w}x{min_h}")
+            self.root.minsize(min_w, min_h)
+            self.root.geometry(f"{min_w}x{min_h}")
+            # Force position center screen
+            self.root.update_idletasks()
+            sw = self.root.winfo_screenwidth()
+            sh = self.root.winfo_screenheight()
+            x = (sw - min_w) // 2
+            y = (sh - min_h) // 2
+            self.root.geometry(f"+{x}+{y}")
+
+        self.root.after(1, set_initial_size)
 
     def _on_screen_resize(self, event):
         """Maintain 4:3 aspect ratio for the screen frame and re-center image."""
@@ -259,32 +272,6 @@ class Viewer:
                 ch = self.canvas.winfo_height()
                 if cw > 1 and ch > 1:
                     self.canvas.coords(self._canvas_image_id, cw // 2, ch // 2)
-        w = event.width
-        h = event.height
-        target_h = w * 3 // 4
-        target_w = h * 4 // 3
-
-        if h > target_h:
-            # Too tall - constrain height
-            new_h = target_h
-            new_w = w
-        elif w > target_w:
-            # Too wide - constrain width
-            new_w = target_w
-            new_h = h
-        else:
-            new_w, new_h = w, h
-
-        if new_w != w or new_h != h:
-            self.screen_frame.configure(width=new_w, height=new_h)
-            # Re-center image
-            if self.photo is not None and self._canvas_image_id is not None:
-                cw = self.canvas.winfo_width()
-                ch = self.canvas.winfo_height()
-                if cw > 1 and ch > 1:
-                    self.canvas.coords(self._canvas_image_id, cw // 2, ch // 2)
-            if cw > 1 and ch > 1:
-                self.canvas.coords(self._canvas_image_id, cw // 2, ch // 2)
 
     def press(self, name, widget=None):
         if widget is not None:
