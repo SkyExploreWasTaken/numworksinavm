@@ -5,7 +5,7 @@
 # 3. creates .venv (Python 3.12 with tkinter) and installs the optional analysis packages
 # 4. builds the emulator's C# models (emu\build_peripherals.ps1)
 # 5. builds the calculator state emu\state from YOUR firmware.dfu (emu\make_state.py)
-# Optional, for USB to Windows: usbip-win2 (system-wide driver, see docs\USB.md).
+# Optional, for USB to Windows: usbip-win2 (system-wide driver, see docs/USB.md).
 param([string]$Dfu = "", [switch]$SkipRenode, [switch]$SkipDfuUtil)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot

@@ -78,6 +78,10 @@ See docs/ARCHITECTURE.md ("DFU update speed", "Read timings").
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): everything: platform, memory map, boot flow,
   every hardware model and why it exists, state/snapshot design, USB/IP and DFU flow, the bugs
   found and fixed, timing measurements, known gaps, tests.
+- [docs/USB.md](docs/USB.md): usbip-win2 install, firewall rule, attach/detach, Zadig fix for
+  `LIBUSB_ERROR_NOT_SUPPORTED`, uninstall.
+- [NOTES.md](NOTES.md): details referenced from code/scripts (firewall rule, keyboard wiring,
+  board glue/USB OTG fixes, FastBoot flag, reinstall facts).
 - [CREDITS.md](CREDITS.md): credits and third-party licences.
 
 ## Licence
