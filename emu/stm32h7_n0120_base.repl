@@ -1,5 +1,10 @@
+// Copyright (c) 2010-2024 Antmicro
+//
+// This file is licensed under the MIT License.
+// Full license text is available in 'licenses/MIT.txt' in Renode.
+//
 // Copy of Renode 1.17.1 platforms/cpus/stm32h7.repl, adapted for the N0120 emulation.
-// Removed here (redefined in n0120.repl): flashController, adc3, usb1, lptimer1-5, qspi (0x52005000 is OCTOSPI1 on the N0120 MCU), sramBank1 (FMC bank 1 = LCD).
+// Removed here (redefined in n0120.repl): flashController, adc1 (adcM1S2), adc3, usb1, lptimer1-5, qspi (0x52005000 is OCTOSPI1 on the N0120 MCU), sramBank1 (FMC bank 1 = LCD).
 
 cpu: CPU.CortexM @ sysbus
     cpuType: "cortex-m7"
@@ -212,16 +217,6 @@ ltdc: Video.STM32LTDC @ {
         rcc RegistrationPeripheralAlias.LTDC
     }
     -> nvic@88
-
-adcM1S2: Analog.STM32H7_ADC @ {
-        sysbus 0x40022000;
-        rcc RegistrationPeripheralAlias.ADC12
-    }
-    referenceVoltage: 3.3
-    externalEventFrequency: 1000
-    dmaPeripheral: dmamux1
-    dmaChannel: 9
-    -> nvic@18
 
 rng: Miscellaneous.STM32_RNG @ {
         sysbus 0x48021800;

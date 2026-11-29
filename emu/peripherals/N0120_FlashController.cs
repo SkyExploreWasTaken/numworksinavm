@@ -125,6 +125,7 @@ namespace Antmicro.Renode.Peripherals.MTD
                 this.Log(LogLevel.Info, "Option bytes file created at {0}: {1}", optionsPath, OptionSummary());
             }
             ApplyBootAddress();
+            EnsureHookSynced();
         }
 
         // Boot address (RM0468 4.4.7, BOOT pin low): the core fetches its initial SP/PC from
@@ -153,6 +154,7 @@ namespace Antmicro.Renode.Peripherals.MTD
         // Compares the MappedMemory with the committed flash content (catches stores made with PG=0).
         public string Verify(bool fix = false)
         {
+            EnsureHookSynced();
             RestoreDirty();
             var mem = flash.ReadBytes(0, committed.Length);
             var diffs = new List<int>();
@@ -168,6 +170,7 @@ namespace Antmicro.Renode.Peripherals.MTD
         // ---- bus interface -----------------------------------------------------------------
         public uint ReadDoubleWord(long offset)
         {
+            EnsureHookSynced();
             RestoreDirty();
             switch((Reg)offset)
             {
@@ -198,6 +201,7 @@ namespace Antmicro.Renode.Peripherals.MTD
 
         public void WriteDoubleWord(long offset, uint value)
         {
+            EnsureHookSynced();
             RestoreDirty();
             switch((Reg)offset)
             {
@@ -256,15 +260,14 @@ namespace Antmicro.Renode.Peripherals.MTD
                     SetError(SR_PGSERR);
                 }
             }
-            if(oldPg != pg) { SetHook(pg); }
             if((value & CR_FW) != 0) { ForceWrite(); }
             if((value & CR_START) != 0) { StartErase(); }
             if((value & 1) != 0)
             {
                 locked = true;
                 keyStage = 0;
-                if(pg) { SetHook(false); }
             }
+            EnsureHookSynced();
             UpdateInterrupts();
         }
 
@@ -273,7 +276,7 @@ namespace Antmicro.Renode.Peripherals.MTD
             if(keyFault) { return; }
             if(!locked) { this.Log(LogLevel.Warning, "FLASH_KEYR written while unlocked, ignored"); return; }
             if(keyStage == 0 && value == Key1) { keyStage = 1; return; }
-            if(keyStage == 1 && value == Key2) { keyStage = 0; locked = false; return; }
+            if(keyStage == 1 && value == Key2) { keyStage = 0; locked = false; EnsureHookSynced(); return; }
             keyFault = true;
             this.Log(LogLevel.Warning, "Wrong FLASH_KEYR sequence (0x{0:X8}): FLASH_CR locked until reset", value);
         }
@@ -310,14 +313,30 @@ namespace Antmicro.Renode.Peripherals.MTD
         }
 
         // ---- programming -------------------------------------------------------------------
+        private void EnsureHookSynced()
+        {
+            SetHook(!locked && (cr & CR_PG) != 0);
+        }
+
         private void SetHook(bool enable)
         {
             if(hookInstalled == enable) { return; }
-            foreach(var cpu in machine.GetSystemBus(this).GetCPUs().OfType<ICPUWithMemoryAccessHooks>())
+            try
             {
-                cpu.SetHookAtMemoryAccess(enable ? (MemoryAccessHook)OnMemoryAccess : null);
+                foreach(var cpu in machine.GetSystemBus(this).GetCPUs().OfType<ICPUWithMemoryAccessHooks>())
+                {
+                    cpu.SetHookAtMemoryAccess(enable ? (MemoryAccessHook)OnMemoryAccess : null);
+                }
+                hookInstalled = enable;
             }
-            hookInstalled = enable;
+            catch(Exception e)
+            {
+                if(!enable)
+                {
+                    hookInstalled = false;
+                }
+                this.Log(LogLevel.Warning, "Could not {0} programming hook: {1}", enable ? "install" : "remove", e.Message);
+            }
         }
 
         private void OnMemoryAccess(ulong pc, MemoryOperation operation, ulong virtualAddress, ulong physicalAddress, uint width, ulong value)
@@ -328,8 +347,9 @@ namespace Antmicro.Renode.Peripherals.MTD
             var offset = (long)(physicalAddress - flashBase);
             for(var i = 0; i < (int)width; i++)
             {
+                if(offset + i >= committed.Length) { break; }
                 var w = (offset + i) & ~(long)(WordSize - 1);
-                if(!dirty.Contains(w)) { dirty.Add(w); }
+                if(w >= 0 && w < committed.Length && !dirty.Contains(w)) { dirty.Add(w); }
             }
             if((cr & CR_PG) == 0 || locked)
             {
@@ -350,6 +370,13 @@ namespace Antmicro.Renode.Peripherals.MTD
                 return;
             }
             var word = offset & ~(long)(WordSize - 1);
+            if(word < 0 || word + WordSize > committed.Length)
+            {
+                this.Log(LogLevel.Warning, "Store at 0x{0:X8} outside full flash word bounds: INCERR", physicalAddress);
+                ClearBuffer();
+                SetError(SR_INCERR);
+                return;
+            }
             if(bufferWord >= 0 && bufferWord != word)
             {
                 this.Log(LogLevel.Warning, "Store at 0x{0:X8} outside the buffered flash word 0x{1:X8}: INCERR", physicalAddress, flashBase + (ulong)bufferWord);
@@ -360,6 +387,13 @@ namespace Antmicro.Renode.Peripherals.MTD
             bufferWord = word;
             for(var i = 0; i < (int)width; i++)
             {
+                if(offset + i >= committed.Length)
+                {
+                    this.Log(LogLevel.Warning, "Store at 0x{0:X8} exceeds flash bounds: INCERR", physicalAddress);
+                    ClearBuffer();
+                    SetError(SR_INCERR);
+                    return;
+                }
                 var idx = (int)(offset - word) + i;
                 if(idx >= WordSize)
                 {
@@ -412,7 +446,14 @@ namespace Antmicro.Renode.Peripherals.MTD
             else if((cr & CR_SER) != 0)
             {
                 var sector = (int)((cr >> 8) & 0x7);
-                Enqueue(new Operation { Kind = OpKind.SectorErase, Offset = (long)sector * sectorSize });
+                var sectorOffset = (long)sector * sectorSize;
+                if(sectorOffset < 0 || sectorOffset >= committed.Length)
+                {
+                    this.Log(LogLevel.Warning, "Sector erase SNB={0} (offset 0x{1:X}) out of flash bounds (0x{2:X}): PGSERR", sector, sectorOffset, committed.Length);
+                    SetError(SR_PGSERR);
+                    return;
+                }
+                Enqueue(new Operation { Kind = OpKind.SectorErase, Offset = sectorOffset });
             }
             else
             {
@@ -470,6 +511,12 @@ namespace Antmicro.Renode.Peripherals.MTD
             {
             case OpKind.Program:
             {
+                if(op.Offset < 0 || op.Offset + WordSize > committed.Length || op.Data == null || op.Data.Length < WordSize)
+                {
+                    this.Log(LogLevel.Warning, "Program offset 0x{0:X8} out of bounds (flash size 0x{1:X}): PGSERR", op.Offset, committed.Length);
+                    sr |= SR_PGSERR;
+                    break;
+                }
                 var virgin = true;
                 for(var i = 0; i < WordSize; i++)
                 {
@@ -491,13 +538,20 @@ namespace Antmicro.Renode.Peripherals.MTD
                 break;
             }
             case OpKind.SectorErase:
+                if(op.Offset < 0 || op.Offset >= committed.Length)
+                {
+                    this.Log(LogLevel.Warning, "Sector erase offset 0x{0:X8} out of bounds (flash size 0x{1:X}): PGSERR", op.Offset, committed.Length);
+                    sr |= SR_PGSERR;
+                    break;
+                }
                 if(IsWriteProtected(op.Offset))
                 {
                     this.Log(LogLevel.Warning, "Erase of write-protected sector {0}: WRPERR", op.Offset / sectorSize);
                     sr |= SR_WRPERR;
                     break;
                 }
-                Erase(op.Offset, sectorSize);
+                var eraseLen = (int)Math.Min(sectorSize, committed.Length - op.Offset);
+                Erase(op.Offset, eraseLen);
                 if(LogOperations) { this.Log(LogLevel.Info, "Erased sector {0} (0x{1:X8})", op.Offset / sectorSize, flashBase + (ulong)op.Offset); }
                 sr |= SR_EOP;
                 break;
@@ -543,22 +597,26 @@ namespace Antmicro.Renode.Peripherals.MTD
 
         private void Erase(long offset, int length)
         {
-            for(var i = 0; i < length; i++) { committed[offset + i] = 0xFF; }
-            Commit(offset, length);
+            if(offset < 0 || offset >= committed.Length || length <= 0) { return; }
+            var clamped = (int)Math.Min(length, committed.Length - offset);
+            for(var i = 0; i < clamped; i++) { committed[offset + i] = 0xFF; }
+            Commit(offset, clamped);
             eraseCount++;
         }
 
         // Writes committed[offset..] to the array and to the backing file.
         private void Commit(long offset, int length)
         {
-            flash.WriteBytes(offset, committed, (int)offset, length);
+            if(offset < 0 || offset >= committed.Length || length <= 0) { return; }
+            var clamped = (int)Math.Min(length, committed.Length - offset);
+            flash.WriteBytes(offset, committed, (int)offset, clamped);
             if(backingPath == null) { return; }
             try
             {
                 using(var f = new FileStream(backingPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite))
                 {
                     f.Seek(offset, SeekOrigin.Begin);
-                    f.Write(committed, (int)offset, length);
+                    f.Write(committed, (int)offset, clamped);
                 }
             }
             catch(Exception e)
@@ -572,7 +630,12 @@ namespace Antmicro.Renode.Peripherals.MTD
             if(dirty.Count == 0) { return; }
             foreach(var w in dirty)
             {
-                flash.WriteBytes(w, committed, (int)w, WordSize);
+                if(w < 0 || w >= committed.Length) { continue; }
+                var len = (int)Math.Min(WordSize, committed.Length - w);
+                if(len > 0)
+                {
+                    flash.WriteBytes(w, committed, (int)w, len);
+                }
             }
             dirty.Clear();
         }
@@ -640,19 +703,12 @@ namespace Antmicro.Renode.Peripherals.MTD
         [PostDeserialization]
         private void AfterLoad()
         {
-            // The CPU memory hook is (re)installed only if PG was set when the state was saved.
-            // The system bus may not be usable yet while the snapshot is being restored.
-            var wanted = (cr & CR_PG) != 0 && !locked;
-            if(!wanted) { hookInstalled = false; return; }
-            try
-            {
-                hookInstalled = false;
-                SetHook(true);
-            }
-            catch(Exception e)
-            {
-                this.Log(LogLevel.Warning, "Could not re-install the programming hook after load: {0}", e.Message);
-            }
+            // Never touch machine.SystemBus inside [PostDeserialization]: during Migrant
+            // snapshot restoration, SystemBus and CPU objects may not be fully deserialized
+            // or registered yet, which causes a crash. Leave hookInstalled = false here and
+            // lazily sync the hook via EnsureHookSynced() on the next register access,
+            // AttachBackingFile, or Verify.
+            hookInstalled = false;
         }
 
         private class Operation
@@ -699,6 +755,7 @@ namespace Antmicro.Renode.Peripherals.MTD
         private Operation current;
         private long bufferWord = -1;
         private uint bufferMask;
+        [Transient]
         private bool hookInstalled;
         private bool locked, keyFault, optLocked, optKeyFault, optBusy, optChangeError;
         private int keyStage, optKeyStage;

@@ -4,7 +4,7 @@
 // Copyright (c) 2010-2026 Antmicro
 //
 // This file is licensed under the MIT License.
-// Full license text is available in 'licenses/MIT.txt'.
+// Full license text is available in 'LICENSE'.
 //
 using Antmicro.Renode.Core.USB;
 using Antmicro.Renode.Logging;
@@ -58,6 +58,11 @@ public partial class N0120_DesignWare_USB_OTG
             {
                 // N0120: a real device NAKs and the host retries; keep the packet until the
                 // firmware clears NAK / enables the endpoint instead of dropping it.
+                if(pendingOut.Count >= MaxPendingOutPackets)
+                {
+                    parent.Log(LogLevel.Warning, "Out endpoint #{0} - pending packet queue full ({1}), dropping newest packet", endpointNumber, MaxPendingOutPackets);
+                    return;
+                }
                 parent.DebugLog("Out endpoint #{0} - host wrote while NAK/inactive, holding the packet", endpointNumber);
                 pendingOut.Enqueue(data);
                 return;
@@ -96,16 +101,23 @@ public partial class N0120_DesignWare_USB_OTG
             }
         }
 
+        public void ClearPending()
+        {
+            lock(pendingOut)
+            {
+                pendingOut.Clear();
+            }
+        }
+
+        private const int MaxPendingOutPackets = 256;
         private readonly System.Collections.Generic.Queue<byte[]> pendingOut = new System.Collections.Generic.Queue<byte[]>(); // N0120
 
         public void SetupPacketWrite(SetupPacket packet)
         {
             // N0120: a SETUP always starts a new control transfer; status-stage ZLPs still held
             // from the previous one must not be delivered as this transfer's data stage.
-            lock(pendingOut)
-            {
-                pendingOut.Clear();
-            }
+            ClearPending();
+            ClearStall();
             if(!Active)
             {
                 parent.WarningLog("Out endpoint #{0} - host tried to write setup when endpoint is inactive", endpointNumber);

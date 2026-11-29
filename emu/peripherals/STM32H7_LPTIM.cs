@@ -33,6 +33,12 @@ namespace Antmicro.Renode.Peripherals.Timers
             base.Reset();
             timer.Reset();
             isr = 0;
+            running = false;
+            singleShot = false;
+            wasActive = false;
+            startTime = TimeInterval.Empty;
+            countOffset = 0;
+            evaluatedTicks = 0;
             UpdateTimer();
             IRQ.Unset();
         }
@@ -43,36 +49,140 @@ namespace Antmicro.Renode.Peripherals.Timers
         private void DefineRegisters()
         {
             Registers.ISR.Define(this)
-                .WithValueField(0, 7, FieldMode.Read, valueProviderCallback: _ => isr, name: "ISR")
+                .WithValueField(0, 7, FieldMode.Read, valueProviderCallback: _ =>
+                {
+                    SyncLazyState(EffectiveFrequency(presc.Value), arr.Value + 1);
+                    return isr;
+                }, name: "ISR")
                 .WithReservedBits(7, 25);
             Registers.ICR.Define(this)
-                .WithValueField(0, 7, FieldMode.Write, writeCallback: (_, v) => { isr &= ~(uint)v; UpdateIrq(); }, name: "ICR")
+                .WithValueField(0, 7, FieldMode.Write, writeCallback: (_, v) =>
+                {
+                    SyncLazyState(EffectiveFrequency(presc.Value), arr.Value + 1);
+                    isr &= ~(uint)v;
+                    UpdateIrq();
+                }, name: "ICR")
                 .WithReservedBits(7, 25);
             Registers.IER.Define(this)
                 .WithValueField(0, 7, out ier, writeCallback: (_, __) => { UpdateTimer(); UpdateIrq(); }, name: "IER")
                 .WithReservedBits(7, 25);
             Registers.CFGR.Define(this)
                 .WithValueField(0, 9, name: "CFGR_LOW")
-                .WithValueField(9, 3, out presc, writeCallback: (_, __) => UpdateTimer(), name: "PRESC")
+                .WithValueField(9, 3, out presc, writeCallback: (oldPresc, newPresc) =>
+                {
+                    if(oldPresc != newPresc)
+                    {
+                        RebaseLazyState(EffectiveFrequency(oldPresc), arr.Value + 1);
+                    }
+                    UpdateTimer();
+                }, name: "PRESC")
                 .WithValueField(12, 20, name: "CFGR_HIGH");
             Registers.CR.Define(this)
-                .WithFlag(0, out enable, writeCallback: (_, v) => { if(!v) { timer.Enabled = false; timer.Value = 0; } UpdateTimer(); }, name: "ENABLE")
+                .WithFlag(0, out enable, writeCallback: (_, v) =>
+                {
+                    if(!v)
+                    {
+                        running = false;
+                        singleShot = false;
+                        wasActive = false;
+                        timer.Enabled = false;
+                        timer.Value = 0;
+                        countOffset = 0;
+                        evaluatedTicks = 0;
+                        startTime = TimeInterval.Empty;
+                    }
+                    UpdateTimer();
+                }, name: "ENABLE")
                 .WithFlag(1, FieldMode.Write, writeCallback: (_, v) => { if(v) { running = true; singleShot = true; UpdateTimer(); } }, name: "SNGSTRT")
                 .WithFlag(2, FieldMode.Write, writeCallback: (_, v) => { if(v) { running = true; singleShot = false; UpdateTimer(); } }, name: "CNTSTRT")
-                .WithFlag(3, FieldMode.Write, writeCallback: (_, v) => { if(v) timer.Value = 0; }, name: "COUNTRST")
+                .WithFlag(3, FieldMode.Write, writeCallback: (_, v) =>
+                {
+                    if(v)
+                    {
+                        timer.Value = 0;
+                        countOffset = 0;
+                        evaluatedTicks = 0;
+                        startTime = machine.ElapsedVirtualTime.TimeElapsed;
+                    }
+                }, name: "COUNTRST")
                 .WithFlag(4, name: "RSTARE")
                 .WithReservedBits(5, 27);
             Registers.CMP.Define(this)
                 .WithValueField(0, 16, out cmp, writeCallback: (_, __) => { isr |= CMPOK; UpdateIrq(); }, name: "CMP")
                 .WithReservedBits(16, 16);
             Registers.ARR.Define(this, 0x1)
-                .WithValueField(0, 16, out arr, writeCallback: (_, __) => { isr |= ARROK; UpdateTimer(); UpdateIrq(); }, name: "ARR")
+                .WithValueField(0, 16, out arr, writeCallback: (oldArr, newArr) =>
+                {
+                    if(oldArr != newArr)
+                    {
+                        RebaseLazyState(EffectiveFrequency(presc.Value), oldArr + 1);
+                    }
+                    isr |= ARROK;
+                    UpdateTimer();
+                    UpdateIrq();
+                }, name: "ARR")
                 .WithReservedBits(16, 16);
             Registers.CNT.Define(this)
                 .WithValueField(0, 16, FieldMode.Read, valueProviderCallback: _ => CurrentCount(), name: "CNT")
                 .WithReservedBits(16, 16);
             Registers.CFGR2.Define(this)
                 .WithValueField(0, 32, name: "CFGR2");
+        }
+
+        private ulong EffectiveFrequency(ulong prescVal) => Math.Max(1UL, baseFrequency >> (int)(prescVal & 7));
+
+        private ulong LazyTotalTicks(ulong freq)
+        {
+            var elapsed = machine.ElapsedVirtualTime.TimeElapsed - startTime;
+            var delta = elapsed > TimeInterval.Empty ? (ulong)(elapsed.TotalSeconds * freq) : 0UL;
+            return countOffset + delta;
+        }
+
+        private void SyncLazyState(ulong freq, ulong period)
+        {
+            if(!(enable.Value && running && !timer.Enabled))
+            {
+                return;
+            }
+            if(period == 0) { period = 1; }
+            var totalTicks = LazyTotalTicks(freq);
+            if(totalTicks <= evaluatedTicks)
+            {
+                return;
+            }
+            var prevPeriod = evaluatedTicks / period;
+            var currPeriod = totalTicks / period;
+            var prevCount = evaluatedTicks % period;
+            var currCount = totalTicks % period;
+            var wraps = currPeriod - prevPeriod;
+            if(wraps > 0)
+            {
+                isr |= ARRM;
+            }
+            if(cmp.Value < period)
+            {
+                if(wraps >= 2
+                    || (wraps == 1 && (cmp.Value > prevCount || cmp.Value <= currCount))
+                    || (wraps == 0 && prevCount < cmp.Value && cmp.Value <= currCount))
+                {
+                    isr |= CMPM;
+                }
+            }
+            evaluatedTicks = totalTicks;
+        }
+
+        private void RebaseLazyState(ulong freq, ulong period)
+        {
+            if(!(enable.Value && running && !timer.Enabled))
+            {
+                return;
+            }
+            if(period == 0) { period = 1; }
+            SyncLazyState(freq, period);
+            var cur = evaluatedTicks % period;
+            countOffset = cur;
+            evaluatedTicks = cur;
+            startTime = machine.ElapsedVirtualTime.TimeElapsed;
         }
 
         private ulong CurrentCount()
@@ -87,30 +197,41 @@ namespace Antmicro.Renode.Peripherals.Timers
             }
             // Free-running without listeners: derive the count from virtual time
             // instead of keeping a clock entry (which would force a sync every period).
-            var elapsed = machine.ElapsedVirtualTime.TimeElapsed - startTime;
-            var ticks = (ulong)(elapsed.TotalSeconds * (baseFrequency >> (int)presc.Value));
+            var ticks = LazyTotalTicks(EffectiveFrequency(presc.Value));
             return (ticks % (arr.Value + 1)) & 0xFFFF;
         }
 
         private void UpdateTimer()
         {
             var active = enable.Value && running;
+            var freq = EffectiveFrequency(presc.Value);
+            var period = arr.Value + 1;
             var needEvents = active && ((ier.Value & (ARRM | CMPM)) != 0 || singleShot);
-            timer.Frequency = baseFrequency >> (int)presc.Value;
-            timer.Limit = arr.Value + 1;
+            if(active && wasActive && !timer.Enabled && needEvents)
+            {
+                SyncLazyState(freq, period);
+                timer.Value = evaluatedTicks % period;
+            }
+            else if(active && wasActive && timer.Enabled && !needEvents)
+            {
+                var cur = timer.Value % period;
+                countOffset = cur;
+                evaluatedTicks = cur;
+                startTime = machine.ElapsedVirtualTime.TimeElapsed;
+            }
+            timer.Frequency = freq;
+            timer.Limit = period;
             timer.EventEnabled = needEvents;
             // Keep the LimitTimer (a clock entry) only while someone listens to it.
             timer.Enabled = needEvents;
             if(active && !wasActive)
             {
                 startTime = machine.ElapsedVirtualTime.TimeElapsed;
+                countOffset = 0;
+                evaluatedTicks = 0;
+                timer.Value = 0;
             }
             wasActive = active;
-            if(active)
-            {
-                // A free-running counter matches ARR/CMP within a few ns on real hardware.
-                isr |= ARRM | CMPM;
-            }
         }
 
         private void OnPeriod()
@@ -119,6 +240,8 @@ namespace Antmicro.Renode.Peripherals.Timers
             if(singleShot)
             {
                 running = false;
+                singleShot = false;
+                wasActive = false;
                 timer.Enabled = false;
             }
             UpdateIrq();
@@ -136,6 +259,7 @@ namespace Antmicro.Renode.Peripherals.Timers
         private uint isr;
         private bool running, singleShot, wasActive;
         private TimeInterval startTime;
+        private ulong countOffset, evaluatedTicks;
 
         private const uint CMPM = 1u << 0;
         private const uint ARRM = 1u << 1;

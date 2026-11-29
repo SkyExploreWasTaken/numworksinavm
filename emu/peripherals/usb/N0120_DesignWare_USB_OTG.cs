@@ -4,7 +4,7 @@
 // Copyright (c) 2010-2026 Antmicro
 //
 // This file is licensed under the MIT License.
-// Full license text is available in 'licenses/MIT.txt'.
+// Full license text is available in 'LICENSE'.
 //
 using System;
 
@@ -36,14 +36,28 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
     {
         // N0120: a reset of the chip takes the device off the bus (pull-up released).
         DropFromBus("reset");
-        UpdateInterrupts();
+        base.Reset();
+        List<EndpointSetupWrapper> wrappersSnapshot;
+        lock(pendingHostLock)
+        {
+            hostResetPending = false;
+            wrappersSnapshot = new List<EndpointSetupWrapper>(SetupWrappers);
+        }
         rxFifo.Clear();
         rxFifoPackets.Clear();
         foreach(var ep in endpointsIn)
         {
             ep.Flush();
         }
-        base.Reset();
+        foreach(var ep in endpointsOut)
+        {
+            ep.ClearPending();
+        }
+        foreach(var wrapper in wrappersSnapshot)
+        {
+            wrapper.Reset();
+        }
+        UpdateInterrupts();
     }
 
     public IUSBConnection ConnectUSB() => new USBConnection(this);
@@ -342,12 +356,23 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
                 // N0120: every soft-connect (cable plugged, firmware entering USB mode) is a
                 // new connection for an attached host: it resets the bus, then sends requests.
                 // Before, only the first one was reset and a replug never enumerated again.
-                if(!value && (hostResetPending || hostAttached))
+                if(!value)
                 {
-                    hostResetPending = false;
-                    HostReset();
+                    bool shouldReset;
+                    lock(pendingHostLock)
+                    {
+                        shouldReset = hostResetPending || hostAttached;
+                        if(shouldReset)
+                        {
+                            hostResetPending = false;
+                        }
+                    }
+                    if(shouldReset)
+                    {
+                        HostReset();
+                    }
                 }
-                else if(value)
+                else
                 {
                     DropFromBus("soft-disconnect");
                 }
@@ -379,15 +404,15 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
         Registers.DeviceEpCommonOutInterruptMask.Bind(this, allMaskOut.Register);
 
         Registers.DeviceEpAllInterrupt.Define(this)
-            .WithFlags(0, EndpointsNumber, mode: FieldMode.Read, valueProviderCallback: (idx, _) => endpointsIn[idx].MaskMatches(allMaskIn), name: "Out EP interrupt (OEPINT)")
+            .WithFlags(0, EndpointsNumber, mode: FieldMode.Read, valueProviderCallback: (idx, _) => endpointsIn[idx].MaskMatches(allMaskIn), name: "In EP interrupt (IEPINT)")
             .WithReservedBits(EndpointsNumber, 16 - EndpointsNumber)
-            .WithFlags(16, EndpointsNumber, mode: FieldMode.Read, valueProviderCallback: (idx, _) => endpointsOut[idx].MaskMatches(allMaskOut), name: "In EP interrupt (IEPINT)")
+            .WithFlags(16, EndpointsNumber, mode: FieldMode.Read, valueProviderCallback: (idx, _) => endpointsOut[idx].MaskMatches(allMaskOut), name: "Out EP interrupt (OEPINT)")
             .WithReservedBits(16 + EndpointsNumber, 16 - EndpointsNumber);
 
         Registers.DeviceEpAllInterruptMask.Define(this)
-            .WithFlags(0, EndpointsNumber, out epInInterruptMaskFlags, name: "Out EP interrupt mask (OEPM)")
+            .WithFlags(0, EndpointsNumber, out epInInterruptMaskFlags, name: "In EP interrupt mask (IEPM)")
             .WithReservedBits(EndpointsNumber, 16 - EndpointsNumber)
-            .WithFlags(16, EndpointsNumber, out epOutInterruptMaskFlags, name: "In EP interrupt mask (IEPM)")
+            .WithFlags(16, EndpointsNumber, out epOutInterruptMaskFlags, name: "Out EP interrupt mask (OEPM)")
             .WithReservedBits(16 + EndpointsNumber, 16 - EndpointsNumber)
             .WithChangeCallback((_, __) => UpdateInterrupts());
 
@@ -508,10 +533,13 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
 
     private void EnqueueHostReset()
     {
-        if(softDisconnectedFlag.Value)
+        lock(pendingHostLock)
         {
-            hostResetPending = true;
-            return;
+            if(softDisconnectedFlag.Value)
+            {
+                hostResetPending = true;
+                return;
+            }
         }
         HostReset();
     }
@@ -521,21 +549,51 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
     // Requests that arrive earlier (USB/IP attach or list while the virtual cable is
     // unplugged or the firmware has not started its USB stack) wait here. Before, they went
     // into an EP0 the firmware then flushed, and Renode's USB/IP server hung for good.
-    public bool DeviceReady => deviceReady && !softDisconnectedFlag.Value;
+    public bool DeviceReady
+    {
+        get
+        {
+            lock(pendingHostLock)
+            {
+                return deviceReady && !softDisconnectedFlag.Value;
+            }
+        }
+    }
 
     public string UsbState()
     {
-        return string.Format("hostAttached={0} softDisconnect={1} ready={2} waitingRequests={3}",
-            hostAttached, softDisconnectedFlag.Value, DeviceReady, PendingHost.Count);
+        lock(pendingHostLock)
+        {
+            return string.Format("hostAttached={0} softDisconnect={1} ready={2} waitingRequests={3}",
+                hostAttached, softDisconnectedFlag.Value, deviceReady && !softDisconnectedFlag.Value, PendingHost.Count);
+        }
     }
 
     private List<Action> PendingHost => pendingHost ?? (pendingHost = new List<Action>());
 
+    private List<EndpointSetupWrapper> SetupWrappers => setupWrappers ?? (setupWrappers = new List<EndpointSetupWrapper>());
+
+    private void RegisterSetupWrapper(EndpointSetupWrapper wrapper)
+    {
+        lock(pendingHostLock)
+        {
+            SetupWrappers.Add(wrapper);
+        }
+    }
+
+    private void UnregisterSetupWrapper(EndpointSetupWrapper wrapper)
+    {
+        lock(pendingHostLock)
+        {
+            SetupWrappers.Remove(wrapper);
+        }
+    }
+
     internal void RunWhenReady(Action request)
     {
-        lock(PendingHost)
+        lock(pendingHostLock)
         {
-            if(!DeviceReady)
+            if(!deviceReady || softDisconnectedFlag.Value)
             {
                 this.DebugLog("Host request held until the device is connected");
                 PendingHost.Add(request);
@@ -550,26 +608,39 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
     // the reset was not enough: the firmware flushed the first SETUP while initialising.
     private void CheckResetHandled()
     {
-        if(awaitingResetAck && !resetInterruptFlag.Value && !enumerationFinishedInterruptFlag.Value)
+        var shouldSchedule = false;
+        lock(pendingHostLock)
         {
-            awaitingResetAck = false;
+            if(awaitingResetAck && !resetInterruptFlag.Value && !enumerationFinishedInterruptFlag.Value)
+            {
+                awaitingResetAck = false;
+                shouldSchedule = true;
+            }
+        }
+        if(shouldSchedule)
+        {
             ScheduleReady();
         }
     }
 
     private void ScheduleReady()
     {
+        int epoch;
+        lock(pendingHostLock)
+        {
+            epoch = resetEpoch;
+        }
         var ts = EmulationManager.Instance.CurrentEmulation.MasterTimeSource;
         var when = new TimeStamp(ts.ElapsedVirtualTime + TimeInterval.FromMilliseconds(ResetRecoveryMilliseconds), ts.Domain);
         ts.ExecuteInSyncedState(_ =>
         {
-            if(softDisconnectedFlag.Value)
-            {
-                return;
-            }
             List<Action> toRun;
-            lock(PendingHost)
+            lock(pendingHostLock)
             {
+                if(epoch != resetEpoch || softDisconnectedFlag.Value)
+                {
+                    return;
+                }
                 deviceReady = true;
                 toRun = new List<Action>(PendingHost);
                 PendingHost.Clear();
@@ -633,58 +704,71 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
 
     [Transient] private System.Net.Sockets.Socket tunedSocket;
 
+    private static readonly System.Reflection.FieldInfo usbipServerField =
+        typeof(Antmicro.Renode.Extensions.Utilities.USBIP.USBIPServer)
+            .GetField("server", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+    private static readonly System.Reflection.FieldInfo socketProviderSocketField =
+        usbipServerField?.FieldType
+            .GetField("socket", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
     private System.Net.Sockets.Socket FindHostSocket()
     {
+        if(usbipServerField == null || socketProviderSocketField == null)
+        {
+            return null;
+        }
         foreach(var server in EmulationManager.Instance.CurrentEmulation.HostMachine.GetOfType<Antmicro.Renode.Extensions.Utilities.USBIP.USBIPServer>())
         {
             if(!server.Children.Any(c => ReferenceEquals(c.Peripheral, this)))
             {
                 continue;
             }
-            var provider = typeof(Antmicro.Renode.Extensions.Utilities.USBIP.USBIPServer)
-                .GetField("server", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(server);
-            return provider?.GetType()
-                .GetField("socket", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(provider) as System.Net.Sockets.Socket;
+            var provider = usbipServerField.GetValue(server);
+            if(provider == null)
+            {
+                continue;
+            }
+            var socket = socketProviderSocketField.GetValue(provider) as System.Net.Sockets.Socket;
+            if(socket != null)
+            {
+                return socket;
+            }
         }
         return null;
     }
 
     private void DropFromBus(string reason)
     {
-        var wasReady = deviceReady;
-        deviceReady = false;
-        awaitingResetAck = false;
-        if(!wasReady || !hostAttached || !DropHostOnDisconnect)
+        bool shouldDrop;
+        lock(pendingHostLock)
+        {
+            var wasReady = deviceReady;
+            deviceReady = false;
+            awaitingResetAck = false;
+            resetEpoch++;
+            shouldDrop = wasReady && hostAttached && DropHostOnDisconnect;
+        }
+        if(!shouldDrop)
         {
             return;
         }
         try
         {
-            foreach(var server in EmulationManager.Instance.CurrentEmulation.HostMachine.GetOfType<Antmicro.Renode.Extensions.Utilities.USBIP.USBIPServer>())
+            var socket = FindHostSocket();
+            if(socket == null)
             {
-                if(!server.Children.Any(c => ReferenceEquals(c.Peripheral, this)))
-                {
-                    continue;
-                }
-                var provider = typeof(Antmicro.Renode.Extensions.Utilities.USBIP.USBIPServer)
-                    .GetField("server", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(server);
-                var socket = provider?.GetType()
-                    .GetField("socket", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(provider) as System.Net.Sockets.Socket;
-                if(socket == null)
-                {
-                    continue;
-                }
-                // Give Renode's USB/IP writer thread time to send replies already queued (the
-                // answer to the request that made the calculator leave), as a real host has
-                // them before the device drops off the bus.
-                var s = socket;
-                System.Threading.Tasks.Task.Delay(DropDelayMilliseconds).ContinueWith(_ =>
-                {
-                    try { s.Shutdown(System.Net.Sockets.SocketShutdown.Both); } catch(Exception) { }
-                    try { s.Close(); } catch(Exception) { }
-                });
-                this.InfoLog("USB device left the bus ({0}): USB/IP client connection closed in {1} ms, the host will re-attach", reason, DropDelayMilliseconds);
+                return;
             }
+            // Give Renode's USB/IP writer thread time to send replies already queued (the
+            // answer to the request that made the calculator leave), as a real host has
+            // them before the device drops off the bus.
+            var s = socket;
+            System.Threading.Tasks.Task.Delay(DropDelayMilliseconds).ContinueWith(_ =>
+            {
+                try { s.Shutdown(System.Net.Sockets.SocketShutdown.Both); } catch(Exception) { }
+                try { s.Close(); } catch(Exception) { }
+            });
+            this.InfoLog("USB device left the bus ({0}): USB/IP client connection closed in {1} ms, the host will re-attach", reason, DropDelayMilliseconds);
         }
         catch(Exception e)
         {
@@ -695,8 +779,12 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
     private void HostReset()
     {
         this.NoisyLog("Resetting USB bus");
-        deviceReady = false;
-        awaitingResetAck = true;
+        lock(pendingHostLock)
+        {
+            deviceReady = false;
+            awaitingResetAck = true;
+            resetEpoch++;
+        }
         if(vbusSensingEnableFlag.Value)
         {
             connectedInterruptFlag.Value = true;
@@ -744,13 +832,13 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
 
     private bool hostResetPending;
     private bool hostAttached, deviceReady, awaitingResetAck; // N0120
+    private int resetEpoch; // N0120
+    private readonly object pendingHostLock = new object();
     [Transient] private List<Action> pendingHost; // N0120: host-side callbacks, not machine state
+    [Transient] private List<EndpointSetupWrapper> setupWrappers; // N0120: active host-side setup wrappers
 
     private readonly EndpointInterruptMask allMaskIn;
     private readonly EndpointInterruptMask allMaskOut;
-
-    private readonly IValueRegisterField[] txFifoAddressFields = new IValueRegisterField[EndpointsNumber];
-    private readonly IValueRegisterField[] txFifoDepthFields = new IValueRegisterField[EndpointsNumber];
 
     private readonly EndpointIn[] endpointsIn = new EndpointIn[EndpointsNumber];
     private readonly EndpointOut[] endpointsOut = new EndpointOut[EndpointsNumber];
@@ -774,11 +862,23 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
             this.endpointNumber = endpointNumber;
         }
 
+        public void Reset()
+        {
+            lock(syncLock)
+            {
+                UnsubscribeActiveLocked();
+            }
+        }
+
         public void SetupPacketWrite(SetupPacket packet)
         {
             if(!CheckIfSetup())
             {
                 return;
+            }
+            lock(syncLock)
+            {
+                UnsubscribeActiveLocked();
             }
             epOut.SetupPacketWrite(packet);
         }
@@ -809,11 +909,12 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
 
         private void DoSetupWrite(SetupPacket packet, byte[] data, Action onDone)
         {
+            Reset();
             epIn.DiscardForNewSetup(); // N0120
             SetupPacketWrite(packet);
             if(data != null)
             {
-                var mps = epOut.EffectiveMaxPacketSize;
+                var mps = Math.Max(8, (int)epOut.EffectiveMaxPacketSize);
                 for(var i = 0; i < data.Length; i += mps)
                 {
                     var n = Math.Min(mps, data.Length - i);
@@ -822,34 +923,48 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
                     epOut.Write(chunk);
                 }
             }
-            if(parent.UsbPacketPacing)
-            {
-                ((IUSBPipeRead)this).ReadPacket(_ => onDone()); // status stage: IN ZLP
-                return;
-            }
-            // N0120 (fast path): complete as soon as the device's status-stage ZLP is there,
-            // without waiting for a time-source synchronisation point.
+            // N0120: complete as soon as the device's status-stage ZLP is there (or abort on STALL).
+            Action complete = parent.UsbPacketPacing
+                ? () => IUSBPipeRead.WrapReadCallbackInDelay(_ => onDone())(Array.Empty<byte>())
+                : onDone;
             var done = false;
             var doneLock = new object();
+            var gen = 0;
             Action collect = null;
             collect = () =>
             {
+                var stalled = false;
                 lock(doneLock)
                 {
-                    if(done || !TryRead(out var _))
+                    if(done || System.Threading.Volatile.Read(ref transferGeneration) != gen)
                     {
                         return;
                     }
-                    done = true;
-                    NewPacket -= collect;
+                    if(epIn.IsStalled || epOut.IsStalled)
+                    {
+                        stalled = true;
+                        done = true;
+                    }
+                    else if(TryRead(out var _))
+                    {
+                        done = true;
+                    }
+                    else
+                    {
+                        return;
+                    }
                 }
-                onDone();
+                UnsubscribeIfCurrent(collect);
+                if(stalled)
+                {
+                    parent.DebugLog("SetupWrite on EP #{0} aborted due to STALL", endpointNumber);
+                    onDone();
+                    return;
+                }
+                complete();
             };
-            lock(this)
-            {
-                NewPacket += collect;
-                collect();
-            }
+            SubscribeTransferHandlers(collect, out gen);
+            collect();
         }
 
         // N0120: Renode's USB/IP server also routes requests without data (wLength = 0, e.g.
@@ -867,6 +982,7 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
 
         private void DoSetupRead(SetupPacket packet, Action<byte[]> onRead)
         {
+            Reset();
             epIn.DiscardForNewSetup(); // N0120
             SetupPacketWrite(packet);
             var wanted = (int)packet.Count;
@@ -892,43 +1008,97 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
             var data = new List<byte>();
             var calledBack = false;
             var packetLock = new object();
+            var gen = 0;
             Action collect = null;
             collect = () =>
             {
+                var stalled = false;
                 lock(packetLock)
                 {
-                    if(calledBack)
+                    if(calledBack || System.Threading.Volatile.Read(ref transferGeneration) != gen)
                     {
                         return;
                     }
-                    var done = false;
-                    if(wanted == 0)
+                    if(epIn.IsStalled || epOut.IsStalled)
                     {
-                        // No data stage: the status stage is the device's IN ZLP.
-                        if(!TryRead(out var _))
+                        stalled = true;
+                        calledBack = true;
+                    }
+                    else
+                    {
+                        var done = false;
+                        if(wanted == 0)
+                        {
+                            // No data stage: the status stage is the device's IN ZLP.
+                            if(!TryRead(out var _))
+                            {
+                                return;
+                            }
+                            done = true;
+                        }
+                        while(!done && data.Count < wanted && TryRead(out var chunk))
+                        {
+                            data.AddRange(chunk);
+                            done = chunk.Length < epIn.EffectiveMaxPacketSize;
+                        }
+                        if(!done && data.Count < wanted)
                         {
                             return;
                         }
-                        done = true;
+                        calledBack = true;
                     }
-                    while(!done && data.Count < wanted && TryRead(out var chunk))
-                    {
-                        data.AddRange(chunk);
-                        done = chunk.Length < epIn.EffectiveMaxPacketSize;
-                    }
-                    if(!done && data.Count < wanted)
-                    {
-                        return;
-                    }
-                    calledBack = true;
-                    NewPacket -= collect;
+                }
+                UnsubscribeIfCurrent(collect);
+                if(stalled)
+                {
+                    parent.DebugLog("SetupRead on EP #{0} aborted due to STALL", endpointNumber);
+                    userOnRead(Array.Empty<byte>());
+                    return;
                 }
                 onRead(data.Count > wanted ? data.GetRange(0, wanted).ToArray() : data.ToArray());
             };
-            lock(this)
+            SubscribeTransferHandlers(collect, out gen);
+            collect();
+        }
+
+        private void SubscribeTransferHandlers(Action handler, out int generation)
+        {
+            lock(syncLock)
             {
-                NewPacket += collect;
-                collect();
+                UnsubscribeActiveLocked();
+                generation = System.Threading.Volatile.Read(ref transferGeneration);
+                activeNewPacketHandler = handler;
+                activeStalledHandler = handler;
+                NewPacket += handler;
+                epIn.Stalled += handler;
+                epOut.Stalled += handler;
+            }
+        }
+
+        private void UnsubscribeIfCurrent(Action handler)
+        {
+            lock(syncLock)
+            {
+                if(ReferenceEquals(activeNewPacketHandler, handler))
+                {
+                    UnsubscribeActiveLocked();
+                }
+            }
+        }
+
+        private void UnsubscribeActiveLocked()
+        {
+            System.Threading.Interlocked.Increment(ref transferGeneration);
+            if(activeNewPacketHandler != null)
+            {
+                NewPacket -= activeNewPacketHandler;
+                activeNewPacketHandler = null;
+            }
+            if(activeStalledHandler != null)
+            {
+                epIn.Stalled -= activeStalledHandler;
+                epOut.Stalled -= activeStalledHandler;
+                activeStalledHandler = null;
             }
         }
 
@@ -937,6 +1107,11 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
             add => epIn.NewPacket += value;
             remove => epIn.NewPacket -= value;
         }
+
+        private readonly object syncLock = new object();
+        private Action activeNewPacketHandler;
+        private Action activeStalledHandler;
+        private int transferGeneration;
 
         private readonly byte endpointNumber;
         private readonly EndpointIn epIn;
@@ -949,13 +1124,29 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
         public USBConnection(N0120_DesignWare_USB_OTG parent)
         {
             this.parent = parent;
-            parent.hostAttached = true; // N0120
+            lock(parent.pendingHostLock)
+            {
+                parent.hostAttached = true; // N0120
+            }
             parent.EnqueueHostReset();
         }
 
         public void Dispose()
         {
-            parent.hostAttached = false; // N0120
+            foreach(var wrapper in wrappers)
+            {
+                wrapper.Reset();
+                parent.UnregisterSetupWrapper(wrapper);
+            }
+            wrappers.Clear();
+            lock(parent.pendingHostLock)
+            {
+                parent.hostAttached = false; // N0120
+                parent.deviceReady = false;
+                parent.awaitingResetAck = false;
+                parent.resetEpoch++;
+                parent.PendingHost.Clear();
+            }
             if(parent.vbusSensingEnableFlag.Value)
             {
                 parent.otgSessionEndFlag.Value = true;
@@ -995,9 +1186,12 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
             {
                 return null;
             }
+            wrappers.Add(ep);
+            parent.RegisterSetupWrapper(ep);
             return ep;
         }
 
+        private readonly List<EndpointSetupWrapper> wrappers = new List<EndpointSetupWrapper>();
         private readonly N0120_DesignWare_USB_OTG parent;
     }
 
@@ -1018,6 +1212,8 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
 
         public bool SetupPhaseDone { get; private set; }
 
+        public bool InNakEffective { get; private set; }
+
         private void DefineRegisters(N0120_DesignWare_USB_OTG parent, bool isIn)
         {
             Register
@@ -1029,7 +1225,9 @@ public partial class N0120_DesignWare_USB_OTG : BasicDoubleWordPeripheral, IUSBD
                     .Else(reg => reg.WithFlag(3, writeCallback: (_, value) => SetupPhaseDone = value, name: "Setup phase done (STUPM)"))
                 .WithTaggedFlag("IN token received when Tx Fifo empty/OUT token received when endpoint disabled (ITTXFEMSK/OTEPDM)", 4)
                 .WithTaggedFlag("IN token received with EP mismatch/Status phase received for control write (INEPNMM/STSPHSRXM)", 5)
-                .WithTaggedFlag("IN endpoint NAK effective/Back-to-back SETUP packets received (INEPNEM/B2BSTUPM)", 6)
+                .If(isIn)
+                    .Then(reg => reg.WithFlag(6, writeCallback: (_, value) => InNakEffective = value, name: "IN endpoint NAK effective (INEPNEM)"))
+                    .Else(reg => reg.WithTaggedFlag("Back-to-back SETUP packets received (B2BSTUPM)", 6))
                 .WithReservedBits(7, 1)
                 .WithTaggedFlag("OUT packet error/FIFO underrun (OUTPKTERRM/TXFURM)", 8)
                 .WithTaggedFlag("Buffer not available (BNAM)", 9)

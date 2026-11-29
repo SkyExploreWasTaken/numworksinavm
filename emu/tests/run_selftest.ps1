@@ -5,6 +5,7 @@ $root = Split-Path -Parent $emu
 $py = Join-Path $root '.venv\Scripts\python.exe'
 & (Join-Path $emu 'build_peripherals.ps1') | Out-Null
 & $py (Join-Path $PSScriptRoot 'flash_selftest.py') | Out-Null
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $work = Join-Path $emu 'logs\selftest'
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $work | Out-Null
@@ -18,9 +19,14 @@ foreach ($o in 0..0x11) { $a = 0x24001000 + 4 * $o; $lines += "python `"print('R
 $lines += 'flashController Status'; $lines += 'flashController Verify'; $lines += 'quit'
 $script = Join-Path $work 'selftest.resc'
 $lines | Set-Content -Encoding ascii $script
-$renode = Join-Path $root 'tools\renode\renode_1.17.1-portable\renode.exe'
+$renodeDir = if ($env:RENODE_DIR) { $env:RENODE_DIR } else { Join-Path $root 'tools\renode\renode_1.17.1-portable' }
+$renode = Join-Path $renodeDir 'renode.exe'
+if (-not (Test-Path $renode)) {
+    throw "Renode not found at $renode (set RENODE_DIR to override)"
+}
 $job = Start-Process $renode -ArgumentList '--console', '--disable-gui', $script -RedirectStandardOutput (Join-Path $work 'out.txt') -PassThru -NoNewWindow
 if (-not $job.WaitForExit(120000)) { $job.Kill(); throw 'Renode timed out' }
 & $py (Join-Path $PSScriptRoot 'flash_selftest.py') check (Join-Path $work 'out.txt')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $img = [IO.File]::ReadAllBytes((Join-Path $work 'intflash.bin'))
 'backing file @0x60000: ' + (($img[0x60000..0x6000F] | % { $_.ToString('X2') }) -join ' ')

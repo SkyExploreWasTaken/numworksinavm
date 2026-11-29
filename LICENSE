@@ -20,5 +20,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Files under emu/peripherals/usb/ are derived from Renode's DesignWare_USB_OTG model,
+Files under emu/peripherals/usb/ (derived from Renode's DesignWare_USB_OTG model) and
+emu/stm32h7_n0120_base.repl (derived from Renode's platforms/cpus/stm32h7.repl) are
 Copyright (c) 2010-2026 Antmicro, also under the MIT License.

@@ -40,6 +40,7 @@ if (-not $SkipDfuUtil -and -not (Test-Path $dfuUtilExe)) {
     if ($h -ne $dfuUtilSha256) { throw "dfu-util archive SHA-256 mismatch: $h (expected $dfuUtilSha256)" }
     # Extract tar.xz using tar (built into Windows 10+)
     tar -xf $archive -C (Join-Path $root 'tools\dfu-util')
+    if ($LASTEXITCODE -ne 0) { throw "Failed to extract dfu-util archive $archive (tar exited with code $LASTEXITCODE)" }
     if (-not (Test-Path $dfuUtilExe)) { throw "dfu-util.exe not found under $dfuUtilDir after extraction" }
     # Sanity check: the binary should run and show version
     & $dfuUtilExe --version | Out-Null

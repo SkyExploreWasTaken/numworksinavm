@@ -15,7 +15,11 @@ param(
 # start resumes from it (RAM kept, as in the real calculator's stop mode). -Cold ignores it.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$renode = Join-Path $root 'tools\renode\renode_1.17.1-portable\renode.exe'
+$renodeDir = if ($env:RENODE_DIR) { $env:RENODE_DIR } else { Join-Path $root 'tools\renode\renode_1.17.1-portable' }
+$renode = Join-Path $renodeDir 'renode.exe'
+if (-not (Test-Path $renode)) {
+    throw "Renode not found at $renode (set RENODE_DIR to override)"
+}
 $python = Join-Path $root '.venv\Scripts\python.exe'
 $logs = Join-Path $PSScriptRoot 'logs'
 if (-not $StateDir) { $StateDir = Join-Path $PSScriptRoot 'state' }
@@ -64,10 +68,13 @@ $lines += 'host.usb Register sysbus.usb1'
 $lines += "lcd StartFrontendServer $FrontendPort"
 $lines += 'start'
 $script = Join-Path $logs 'start_generated.resc'
-$lines | Set-Content -Encoding ascii $script
+[IO.File]::WriteAllText($script, ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
 
 $proc = Start-Process -FilePath $renode -ArgumentList @('--disable-gui', '--port', "$MonitorPort", "`"$script`"") `
     -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $logs 'renode_stdout.txt') -RedirectStandardError (Join-Path $logs 'renode_stderr.txt')
+if ($proc.HasExited) {
+    throw "Renode exited immediately with code $($proc.ExitCode). See $logs\renode_stdout.txt and $logs\renode_stderr.txt"
+}
 if ($NoViewer) {
     Write-Host "Renode started without the viewer (PID $($proc.Id), monitor port $MonitorPort)."
     return

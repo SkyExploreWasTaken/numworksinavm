@@ -12,7 +12,7 @@ To prevent the VM from being reachable from the network, create an inbound block
 # Run as Administrator
 New-NetFirewallRule -DisplayName "Renode USB/IP + monitor (block inbound)" `
     -Direction Inbound -Action Block -Protocol TCP -LocalPort 3240,4445 `
-    -Program "C:\path\to\publish\tools\renode\renode_1.17.1-portable\renode.exe"
+    -Program "C:\path\to\numworksinavm\tools\renode\renode_1.17.1-portable\renode.exe"
 ```
 
 `connect-usb.ps1` checks for this rule and warns if it's missing (loopback traffic is not filtered, so local attach still works).
@@ -35,16 +35,21 @@ With the board revision in pseudo-OTP (`0x0807FA00`) below `0x1A4` (blank = 0 he
 
 ---
 
-## Board glue: USB cable and OTG model fix-ups
+## Board glue: USB cable, power/display/LED, and OTG model fix-ups
 
 - **VBUS sense** on PA9: `N0120_Board.cs` exposes `PlugUsb` / `UnplugUsb` monitor commands that toggle a GPIO line the USB OTG model reads as VBUS.
+- **Battery voltage** (`BatteryMillivolts`, default `4000`, clamped `2500`–`4500` mV): feeds `ADC1` (`STM32H7_ADC1` at `0x40022000`, 16-bit, `ISR.LDORDY`, `PCSEL`) channel 9 (`PB0`), scaled as `BatteryMillivolts * 65535 / 5000` (2.5 V reference, 1/2 divider).
+- **Charger status** (`IsCharging`, `SetCharging(bool)`, `ClearChargingOverride()`): drives `PC10` (active low) and merges bit 10 into `GPIOC.IDR` via `MergePortCIdr` in `boot.resc`. Follows `UsbPlugged` by default unless overridden.
+- **Backlight pulse dimming** (`BacklightLevel`, `PulseBacklight(count)`): monitors `PD3` via `OnPortDWrite` on `gpioPortD`. Short low pulses (`< 2000` us) step `BacklightLevel` down modulo 16; holding `PD3` low for `>= 5000` us turns the backlight off (level 0), and waking from a long low (`>= 2000` us) restores level 15. Updates `lcd.BacklightLevel`.
+- **RGB LED readout** (`LedRgb()`): reads `TIM3` (`0x40000400`) PWM mode 2 (`CR1`, `ARR`, `CCR1`–`CCR3`) and returns `"off"` or `"(r, g, b)"` (0–255).
+- **96-bit unique device ID** (`AttachUniqueIdFile`, `UniqueId`): loads or creates a 12-byte `device_uid.bin` per state and writes it to `0x1FF1E800`–`0x1FF1E808`.
 - The USB OTG model (`peripherals/usb/N0120_DesignWare_USB_OTG*.cs`) is a fork of Renode's DesignWare model with fixes for the Epsilon USB stack (bootloader and kernel share it, `ion/src/device/shared/usb/stack`):
 
   1. **Control IN data stage ends on wLength bytes OR a short packet/ZLP**. Renode waited for exactly wLength, so any host asking for more than the descriptor size (Windows/libusb ask 255 for strings, WebUSB GET_URL) hung.
   2. **Requests without data** (SET_CONFIGURATION, SET_INTERFACE, ...) go through Renode's IN path: the model now consumes the device's status-stage IN ZLP there, instead of sending a bogus OUT ZLP and leaving the IN ZLP to be read as the next request's data.
   3. **CNAK on an IN endpoint re-notifies the host** (the firmware writes EPENA, then CNAK).
   4. **DIEPTSIZ.PKTCNT** is a real field that counts down as packets leave (Ion's `writePacket` refuses to queue while it is non-zero).
-  5. **The host is told a packet is ready one wire-time later** (bytes / 1.5 MB/s) instead of synchronously. Synchronously, the host read the packet inside the firmware's FIFO write and set XFRC, which the firmware then cleared (W1C) as the previous completion: uploads stopped after 2 packets.
+  5. **Asynchronous XFRC ordering (`UsbPacketPacing`)**. Synchronously, the host read the packet inside the firmware's FIFO write and set XFRC, which the firmware then cleared (W1C) as the previous completion: uploads stopped after 2 packets. With the fast default `UsbPacketPacing false`, IN packets go to the host immediately while any overlapping XFRC completion is deferred cleanly until the firmware acknowledges the previous one. Setting `usb1 UsbPacketPacing true` restores per-packet wire-time pacing (bytes / 1.5 MB/s).
   6. **The OUT data stage is split into 64-byte packets** (Renode wrote a 2048-byte DFU block as one packet, which the endpoint dropped), and the held-OUT-packet queue is locked (the USB/IP thread and the CPU thread duplicated packets).
 
 ---
@@ -72,3 +77,9 @@ With the board revision in pseudo-OTP (`0x0807FA00`) below `0x1A4` (blank = 0 he
 - Bootloader rule (26.4.0 bootloader, `0x080091E4-0x08009344`): check slot A, check slot B; if both are valid it compares the version strings and boots the higher one; with equal versions it boots slot A. So after a same-version reinstall the calculator keeps running slot A and the next update targets slot B again; it never flips to B unless B has a higher version or A is invalid. This is the real bootloader code, so the real calculator behaves the same.
 - What the website wrote for 26.4.0 → 26.4.1: the slot that was not running (slot B, `0x90400000-0x9057C05F`), `0x903F0000` erased; a read-back (UPLOAD) of the written data; set address `0x08000000` + zero-length DNLOAD (leave); after the reboot it wrote data back through the SRAM alternate setting (presumably the calculator's RAM storage: scripts/settings it had read before) and the firmware wrote its persisting bytes (device name "Ma calculatrice") at `0x907F0000`.
 - Not reproduced by the script: the website's data backup/restore through the SRAM alternate setting (RAM storage, scripts). After a reinstall the calculator reboots, so RAM content (scripts, settings) is lost unless the host restores it, which the website does and this script does not.
+
+---
+
+## Automated tests
+
+- `emu/tests/run_all_tests.ps1` runs the automated emulator test suite (including `emu/tests/run_selftest.ps1`).

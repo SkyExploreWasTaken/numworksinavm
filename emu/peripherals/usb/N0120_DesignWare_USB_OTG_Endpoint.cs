@@ -4,8 +4,10 @@
 // Copyright (c) 2010-2026 Antmicro
 //
 // This file is licensed under the MIT License.
-// Full license text is available in 'licenses/MIT.txt'.
+// Full license text is available in 'LICENSE'.
 //
+using System;
+
 using Antmicro.Renode.Core.Structure.Registers;
 using Antmicro.Renode.Core.USB;
 
@@ -26,6 +28,13 @@ public partial class N0120_DesignWare_USB_OTG
 
         public bool Active => endpointActiveFlag.Value;
 
+        // N0120: expose STALL state and event so control transfers abort cleanly instead of hanging.
+        public bool IsStalled => stallFlag.Value;
+
+        public void ClearStall() => stallFlag.Value = false;
+
+        public event Action Stalled;
+
         // N0120: for EP0, MPSIZ is a 2-bit code (0 = 64, 1 = 32, 2 = 16, 3 = 8 bytes), not a byte count.
         public int EffectiveMaxPacketSize => endpointNumber == 0 ? 64 >> (int)(maxPacketSize.Value & 3) : (int)maxPacketSize.Value;
 
@@ -42,7 +51,13 @@ public partial class N0120_DesignWare_USB_OTG
                 .If(isIn)
                     .Then(reg => reg.WithReservedBits(20, 1))
                     .Else(reg => reg.WithTaggedFlag("Snoop mode (SNPM)", 20))
-                .WithTaggedFlag("STALL handshake (STALL)", 21)
+                .WithFlag(21, out stallFlag, changeCallback: (_, value) =>
+                {
+                    if(value)
+                    {
+                        Stalled?.Invoke();
+                    }
+                }, name: "STALL handshake (STALL)") // N0120: was tagged
                 .If(isIn)
                     .Then(reg => reg.WithTag("Tx FIFO number (TXFNUM)", 22, 4))
                     .Else(reg => reg.WithReservedBits(22, 4))
@@ -60,7 +75,11 @@ public partial class N0120_DesignWare_USB_OTG
                     if(value)
                     {
                         nakStatusFlag.Value = true;
-                        if(isIn) { inNakEffectiveFlag.Value = true; } // N0120: SNAK takes effect immediately
+                        if(isIn)
+                        {
+                            inNakEffectiveFlag.Value = true; // N0120: SNAK takes effect immediately
+                            parent.UpdateInterrupts();
+                        }
                     }
                 }, name: "Set NAK (SNAK)")
                 .WithTaggedFlag("Set DATA0 PID/Set even frame (SD0PID/SEVNFRM)", 28)
@@ -154,6 +173,7 @@ public partial class N0120_DesignWare_USB_OTG
         // This endpoint is waiting for relevant IN/OUT requests to send/receive data
         protected IFlagRegisterField endpointEnabledFlag;
         protected IFlagRegisterField nakStatusFlag;
+        protected IFlagRegisterField stallFlag; // N0120
         protected IFlagRegisterField inNakEffectiveFlag; // N0120
         protected IFlagRegisterField transferCompleteInterruptFlag;
         protected IFlagRegisterField endpointDisabledInterruptFlag;

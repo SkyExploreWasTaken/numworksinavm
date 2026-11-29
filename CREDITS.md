@@ -4,7 +4,7 @@
 
 - **Renode** by Antmicro: the emulation framework (https://github.com/renode/renode, MIT).
   The platform file `emu/stm32h7_n0120_base.repl` is derived from Renode's
-  `platforms/cpus/stm32h7.repl` (renode-infrastructure / renode repositories, MIT), and
+  `platforms/cpus/stm32h7.repl` (renode-infrastructure / renode repositories, MIT, Copyright (c) 2010-2026 Antmicro), and
   `emu/peripherals/usb/N0120_DesignWare_USB_OTG*.cs` are modified copies of Renode's
   `DesignWare_USB_OTG` model from renode-infrastructure (MIT, Copyright (c) 2010-2026 Antmicro;
   the notice is kept in each file, changes are marked `N0120:`). The C# models compile against

@@ -26,7 +26,7 @@ Renode binds its USB/IP server (3240) and monitor (4445) to `0.0.0.0` with no op
 # Run as Administrator
 New-NetFirewallRule -DisplayName "Renode USB/IP + monitor (block inbound)" `
     -Direction Inbound -Action Block -Protocol TCP -LocalPort 3240,4445 `
-    -Program "C:\path\to\publish\tools\renode\renode_1.17.1-portable\renode.exe"
+    -Program "C:\path\to\numworksinavm\tools\renode\renode_1.17.1-portable\renode.exe"
 ```
 
 Loopback traffic is not filtered, so local attach still works.
@@ -55,7 +55,7 @@ Or use the one-click scripts from `emu\`:
 
 ### Requirements for attach to work
 
-- The **real calculator must be unplugged** (both report the same serial number; `connect-usb` refuses if a real one is present).
+- The **real calculator must be unplugged** (`make_state.py` generates a random 96-bit `device_uid.bin` per state and `boot.resc` attaches it via `board AttachUniqueIdFile $state/device_uid.bin` so each VM state has its own USB serial number, unless `--uid` was used to import a real UID — in which case both would report the same serial; `connect-usb` refuses if any real calculator is present).
 - The virtual USB cable must be plugged (`board PlugUsb`) and the firmware's USB stack must be ready (`usb1 UsbState` shows `ready=True`). A cold boot takes ~10 s.
 - The `usbip attach` command must be run after the cable is plugged and the firmware has soft-connected. Attaching while the cable is unplugged hangs the USB/IP server forever.
 
@@ -94,6 +94,6 @@ After this, `dfu-util -l` should show both alternate settings:
 
 ## Safety notes
 
-- The VM reports the real calculator's serial number: don't attach it while the real one is plugged in, or change the unique ID that `boot.resc` writes at `0x1FF1E800`.
-- Control transfers are paced at 1.5 MB/s plus emulation time; reading the whole 8 MB flash takes minutes.
+- `make_state.py` generates a random 96-bit `device_uid.bin` per state (unique per VM state), and `boot.resc` attaches it via `board AttachUniqueIdFile $state/device_uid.bin` (if missing, a new random ID is generated on boot). Still, never attach the VM while a real calculator with the **same** serial number is plugged in (for example, if you imported a real calculator's UID via `--uid` or copied `device_uid.bin`).
+- With the default `UsbPacketPacing false`, a full 8 MB flash read takes ~7.6 s (vs ~9.3 s on a real calculator). Only the optional paced mode (`usb1 UsbPacketPacing true`, 1.5 MB/s wire pacing plus per-packet host synchronization) takes minutes.
 - The USB/IP server and monitor are only accessible from the local machine if the firewall rule above is active.

@@ -4,7 +4,10 @@
 param([Parameter(Mandatory = $true)][string]$Label, [int]$Runs = 3)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$dfu = Join-Path $root 'tools\dfu-util\dfu-util-0.11-binaries\win64\dfu-util.exe'
+$dfu = if ($env:DFU_UTIL_EXE) { $env:DFU_UTIL_EXE } else { Join-Path $root 'tools\dfu-util\dfu-util-0.11-binaries\win64\dfu-util.exe' }
+if (-not (Test-Path $dfu)) {
+    throw "dfu-util not found at $dfu (set DFU_UTIL_EXE to override)"
+}
 $out = Join-Path $root 'dumps\timing'
 New-Item -ItemType Directory -Force $out | Out-Null
 $res = Join-Path $out "$Label-results.txt"

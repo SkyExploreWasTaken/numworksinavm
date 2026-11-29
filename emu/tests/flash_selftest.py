@@ -2,7 +2,7 @@
 (unlock, sector erase, program, FW, INCERR, WRPERR via option bytes, STRBERR, wrong key)
 and a Renode script that runs it on a bare N0120 machine. Results land at 0x24001000.
 
-  python flash_selftest.py   (writes flash_selftest.bin / flash_selftest.resc; run with run_selftest.ps1)
+  python flash_selftest.py   (writes flash_selftest.bin; run_selftest.ps1 generates emu/logs/selftest/selftest.resc and runs it)
 """
 import keystone, pathlib, sys
 ASM = r"""

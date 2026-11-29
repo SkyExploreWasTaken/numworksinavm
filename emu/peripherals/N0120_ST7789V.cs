@@ -31,33 +31,50 @@ namespace Antmicro.Renode.Peripherals.Video
             this.dataOffset = dataOffset;
             TE = new GPIO();
             gram = new ushort[PhysWidth * PhysHeight];
-            // TE pulse generator: 60 Hz frame, high for 1/16 of the frame (vertical blanking).
-            teTimer = new LimitTimer(machine.ClockSource, teFrequencyHz * 16, this, "te", limit: 1,
-                direction: Direction.Ascending, enabled: false, workMode: WorkMode.Periodic, eventEnabled: true);
+            // TE pulse generator: 60 Hz frame, high for 1/16 of the frame and low for 15/16 (120 Hz timer).
+            teTimer = new LimitTimer(machine.ClockSource, teFrequencyHz * 16, this, "te", limit: 15,
+                direction: Direction.Ascending, enabled: false, workMode: WorkMode.OneShot, eventEnabled: true);
             teTimer.LimitReached += OnTeTick;
             Reset();
         }
 
         public long Size => dataOffset * 2;
         public GPIO TE { get; }
+        public bool LogRects { get; set; } = false;
+
+        public int BacklightLevel
+        {
+            get => backlightLevel;
+            set => backlightLevel = Math.Max(0, Math.Min(15, value));
+        }
 
         public void Reset()
         {
             Array.Clear(gram, 0, gram.Length);
+            lock(statsLock)
+            {
+                commandStats.Clear();
+                madctlStats.Clear();
+            }
+            rectLog?.Clear();
+            Interlocked.Exchange(ref pixelsWritten, 0);
+            backlightLevel = 15;
+            SoftReset();
+        }
+
+        private void SoftReset()
+        {
             madctl = 0;
             colmod = 0x66;
             sleeping = true;
             displayOn = false;
             inverted = false;
-            teOn = false;
-            teTimer.Enabled = false;
-            TE.Unset();
+            SetTe(false);
             currentCommand = -1;
             parameters.Clear();
             xs = 0; xe = 239; ys = 0; ye = 319;
+            wx = 0; wy = 0; rx = 0; ry = 0;
             readQueue.Clear();
-            commandStats.Clear();
-            pixelsWritten = 0;
         }
 
         // ---- bus interface -------------------------------------------------------------
@@ -95,6 +112,7 @@ namespace Antmicro.Renode.Peripherals.Video
         // ---- front-end server (live viewer) ------------------------------------------------
         // Line protocol on 127.0.0.1:<port>:
         //   "F"            -> 'F' + uint32 version (pixels written so far) + 320*240*3 bytes RGB888
+        //   "F <lastVer>"  -> 'U' + uint32 version if unchanged, else 'F' + uint32 version + 320*240*3 bytes
         //   "K <key> 1|0"  -> press / release a key (applied on the emulation thread, 200 Hz)
         //   "S"            -> one status line
         public Antmicro.Renode.Peripherals.Miscellaneous.N0120_Keyboard Keyboard { get; set; }
@@ -102,9 +120,10 @@ namespace Antmicro.Renode.Peripherals.Video
         public void StartFrontendServer(int port)
         {
             StopFrontendServer();
-            listener = new TcpListener(IPAddress.Loopback, port);
-            listener.Start();
-            new Thread(AcceptLoop) { IsBackground = true, Name = "n0120-frontend" }.Start();
+            var l = new TcpListener(IPAddress.Loopback, port);
+            l.Start();
+            listener = l;
+            new Thread(() => AcceptLoop(l)) { IsBackground = true, Name = "n0120-frontend" }.Start();
             if(inputTimer == null)
             {
                 inputTimer = new LimitTimer(machine.ClockSource, 200, this, "input", limit: 1,
@@ -117,14 +136,33 @@ namespace Antmicro.Renode.Peripherals.Video
 
         public void StopFrontendServer()
         {
+            if(inputTimer != null)
+            {
+                inputTimer.Enabled = false;
+            }
             try { listener?.Stop(); } catch(Exception) { }
             listener = null;
+            List<TcpClient> toClose = null;
+            lock(clientsLock)
+            {
+                if(activeClients != null && activeClients.Count > 0)
+                {
+                    toClose = new List<TcpClient>(activeClients);
+                    activeClients.Clear();
+                }
+            }
+            if(toClose != null)
+            {
+                foreach(var c in toClose)
+                {
+                    try { c.Close(); } catch(Exception) { }
+                }
+            }
         }
 
-        private void AcceptLoop()
+        private void AcceptLoop(TcpListener l)
         {
-            var l = listener;
-            while(l != null)
+            while(listener == l)
             {
                 TcpClient client;
                 try { client = l.AcceptTcpClient(); } catch(Exception) { return; }
@@ -134,26 +172,45 @@ namespace Antmicro.Renode.Peripherals.Video
 
         private void ServeClient(TcpClient client)
         {
+            lock(clientsLock)
+            {
+                ActiveClients.Add(client);
+            }
             try
             {
                 client.NoDelay = true;
+                var header = new byte[5];
                 using(var stream = client.GetStream())
                 using(var reader = new StreamReader(stream, Encoding.ASCII))
                 {
                     string line;
                     while((line = reader.ReadLine()) != null)
                     {
-                        var parts = line.Trim().Split(' ');
+                        var parts = line.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                        if(parts.Length == 0) { continue; }
                         if(parts[0] == "F")
                         {
-                            int w, h;
-                            var rgb = RenderLogical(out w, out h);
-                            var header = new byte[5];
-                            header[0] = (byte)'F';
-                            var v = (uint)pixelsWritten;
-                            header[1] = (byte)v; header[2] = (byte)(v >> 8); header[3] = (byte)(v >> 16); header[4] = (byte)(v >> 24);
-                            stream.Write(header, 0, 5);
-                            stream.Write(rgb, 0, rgb.Length);
+                            uint lastVer = 0;
+                            bool conditional = parts.Length >= 2 && uint.TryParse(parts[1], out lastVer);
+                            lock(frameLock)
+                            {
+                                var v = (uint)Interlocked.Read(ref pixelsWritten);
+                                if(conditional && v == lastVer)
+                                {
+                                    header[0] = (byte)'U';
+                                    header[1] = (byte)v; header[2] = (byte)(v >> 8); header[3] = (byte)(v >> 16); header[4] = (byte)(v >> 24);
+                                    stream.Write(header, 0, 5);
+                                }
+                                else
+                                {
+                                    int w, h;
+                                    var rgb = RenderLogical(out w, out h);
+                                    header[0] = (byte)'F';
+                                    header[1] = (byte)v; header[2] = (byte)(v >> 8); header[3] = (byte)(v >> 16); header[4] = (byte)(v >> 24);
+                                    stream.Write(header, 0, 5);
+                                    stream.Write(rgb, 0, rgb.Length);
+                                }
+                            }
                         }
                         else if(parts[0] == "K" && parts.Length >= 3)
                         {
@@ -168,7 +225,14 @@ namespace Antmicro.Renode.Peripherals.Video
                 }
             }
             catch(Exception) { }
-            finally { client.Close(); }
+            finally
+            {
+                lock(clientsLock)
+                {
+                    activeClients?.Remove(client);
+                }
+                client.Close();
+            }
         }
 
         private void DrainInput()
@@ -185,10 +249,24 @@ namespace Antmicro.Renode.Peripherals.Video
             }
         }
 
+        [PostDeserialization]
+        private void OnPostDeserialization()
+        {
+            if(inputTimer != null && listener == null)
+            {
+                inputTimer.Enabled = false;
+            }
+        }
+
         private ConcurrentQueue<Tuple<string, bool>> Inputs => inputs ?? (inputs = new ConcurrentQueue<Tuple<string, bool>>());
+        private List<TcpClient> ActiveClients => activeClients ?? (activeClients = new List<TcpClient>());
+        private List<string> RectLog => rectLog ?? (rectLog = new List<string>());
 
         [Transient] private TcpListener listener;
         [Transient] private ConcurrentQueue<Tuple<string, bool>> inputs;
+        [Transient] private List<TcpClient> activeClients;
+        [Transient] private byte[] frameBuf;
+        [Transient] private List<string> rectLog;
         private LimitTimer inputTimer;
 
         // ---- monitor helpers -----------------------------------------------------------
@@ -197,19 +275,29 @@ namespace Antmicro.Renode.Peripherals.Video
             var dir = Path.GetDirectoryName(Path.GetFullPath(path));
             if(!string.IsNullOrEmpty(dir)) { Directory.CreateDirectory(dir); }
             int w, h;
-            var rgb = RenderLogical(out w, out h);
-            File.WriteAllBytes(path, EncodePng(rgb, w, h));
+            byte[] png;
+            lock(frameLock)
+            {
+                var rgb = RenderLogical(out w, out h);
+                png = EncodePng(rgb, w, h);
+            }
+            File.WriteAllBytes(path, png);
             this.Log(LogLevel.Info, "Screenshot {0}x{1} saved to {2}", w, h, path);
         }
 
-        public void DumpRects(string path) { File.WriteAllLines(path, rectLog); }
+        public void DumpRects(string path) { File.WriteAllLines(path, RectLog); }
 
         public string Status()
         {
-            return string.Format("on={0} sleep={1} inv={2} te={3} madctl=0x{4:X2} colmod=0x{5:X2} window=({6}..{7},{8}..{9}) pixels={10} cmds=[{11}]",
-                displayOn, sleeping, inverted, teOn, madctl, colmod, xs, xe, ys, ye, pixelsWritten,
-                string.Join(" ", commandStats.OrderBy(k => k.Key).Select(k => string.Format("{0:X2}x{1}", k.Key, k.Value))))
-                + " madctl=[" + string.Join(" ", madctlStats.OrderBy(k => k.Key).Select(k => string.Format("{0:X2}x{1}", k.Key, k.Value))) + "]";
+            string cmds, madctls;
+            lock(statsLock)
+            {
+                cmds = string.Join(" ", commandStats.OrderBy(k => k.Key).Select(k => string.Format("{0:X2}x{1}", k.Key, k.Value)));
+                madctls = string.Join(" ", madctlStats.OrderBy(k => k.Key).Select(k => string.Format("{0:X2}x{1}", k.Key, k.Value)));
+            }
+            return string.Format("on={0} sleep={1} inv={2} te={3} bl={4} madctl=0x{5:X2} colmod=0x{6:X2} window=({7}..{8},{9}..{10}) pixels={11} cmds=[{12}] madctl=[{13}]",
+                displayOn, sleeping, inverted, teOn, backlightLevel, madctl, colmod, xs, xe, ys, ye, Interlocked.Read(ref pixelsWritten),
+                cmds, madctls);
         }
 
         // ---- controller ----------------------------------------------------------------
@@ -218,14 +306,15 @@ namespace Antmicro.Renode.Peripherals.Video
             FinishCommand();
             currentCommand = cmd;
             parameters.Clear();
-            commandStats[cmd] = commandStats.TryGetValue(cmd, out var n) ? n + 1 : 1;
+            lock(statsLock)
+            {
+                commandStats[cmd] = commandStats.TryGetValue(cmd, out var n) ? n + 1 : 1;
+            }
             readQueue.Clear();
             switch(cmd)
             {
-                case 0x01: // SWRESET
-                    var keepStats = new Dictionary<int, int>(commandStats);
-                    Reset();
-                    foreach(var kv in keepStats) { commandStats[kv.Key] = kv.Value; }
+                case 0x01: // SWRESET (preserves GRAM and stats)
+                    SoftReset();
                     break;
                 case 0x10: sleeping = true; break;           // SLPIN
                 case 0x11: sleeping = false; break;          // SLPOUT
@@ -235,9 +324,16 @@ namespace Antmicro.Renode.Peripherals.Video
                 case 0x29: displayOn = true; break;          // DISPON
                 case 0x34: SetTe(false); break;              // TEOFF
                 case 0x35: SetTe(true); break;               // TEON (param: mode)
-                case 0x2C: wx = xs; wy = ys; rectLog.Add(string.Format("RAMWR madctl={0:X2} x={1}..{2} y={3}..{4}", madctl, xs, xe, ys, ye)); break; // RAMWR
+                case 0x2C: // RAMWR
+                    wx = xs; wy = ys;
+                    if(LogRects && RectLog.Count < MaxRectLogEntries)
+                    {
+                        RectLog.Add(string.Format("RAMWR madctl={0:X2} x={1}..{2} y={3}..{4}", madctl, xs, xe, ys, ye));
+                    }
+                    break;
                 case 0x3C: break;                            // RAMWRC: continue
                 case 0x2E: rx = xs; ry = ys; readQueue.Enqueue(0); break; // RAMRD: dummy first
+                case 0x3E: readQueue.Enqueue(0); break;                   // RAMRDC: continue, dummy first
                 case 0x04: // RDDID: dummy, ID1, ID2, ID3
                     readQueue.Enqueue(0); readQueue.Enqueue(0x85); readQueue.Enqueue(0x85); readQueue.Enqueue(0x52);
                     break;
@@ -277,7 +373,10 @@ namespace Antmicro.Renode.Peripherals.Video
                     break;
                 case 0x36 when parameters.Count == 1:
                     madctl = parameters[0];
-                    madctlStats[madctl] = madctlStats.TryGetValue(madctl, out var m) ? m + 1 : 1;
+                    lock(statsLock)
+                    {
+                        madctlStats[madctl] = madctlStats.TryGetValue(madctl, out var m) ? m + 1 : 1;
+                    }
                     break;
                 case 0x3A when parameters.Count == 1:
                     colmod = parameters[0];
@@ -301,7 +400,7 @@ namespace Antmicro.Renode.Peripherals.Video
             {
                 gram[p] = value;
             }
-            pixelsWritten++;
+            Interlocked.Increment(ref pixelsWritten);
             // Address counter: column first, then page (row), wrapping inside the window.
             if(++wx > xe)
             {
@@ -349,7 +448,19 @@ namespace Antmicro.Renode.Peripherals.Video
         {
             w = PhysHeight;
             h = PhysWidth;
-            var rgb = new byte[w * h * 3];
+            int len = w * h * 3;
+            if(frameBuf == null || frameBuf.Length != len)
+            {
+                frameBuf = new byte[len];
+            }
+            var rgb = frameBuf;
+            int bl = backlightLevel;
+            if(!displayOn || sleeping || bl <= 0)
+            {
+                Array.Clear(rgb, 0, len);
+                return rgb;
+            }
+            bool bgr = (madctl & 0x08) != 0;
             for(int y = 0; y < h; y++)
             {
                 for(int x = 0; x < w; x++)
@@ -357,12 +468,21 @@ namespace Antmicro.Renode.Peripherals.Video
                     int px = y, py = PhysHeight - 1 - x;
                     ushort v = gram[py * PhysWidth + px];
                     if(!inverted) { v = (ushort)~v; }
-                    if(!displayOn || sleeping) { v = 0; }
-                    int o = (y * w + x) * 3;
                     int r5 = (v >> 11) & 0x1F, g6 = (v >> 5) & 0x3F, b5 = v & 0x1F;
-                    rgb[o] = (byte)((r5 << 3) | (r5 >> 2));
-                    rgb[o + 1] = (byte)((g6 << 2) | (g6 >> 4));
-                    rgb[o + 2] = (byte)((b5 << 3) | (b5 >> 2));
+                    if(bgr) { int t = r5; r5 = b5; b5 = t; }
+                    int r8 = (r5 << 3) | (r5 >> 2);
+                    int g8 = (g6 << 2) | (g6 >> 4);
+                    int b8 = (b5 << 3) | (b5 >> 2);
+                    if(bl < 15)
+                    {
+                        r8 = r8 * bl / 15;
+                        g8 = g8 * bl / 15;
+                        b8 = b8 * bl / 15;
+                    }
+                    int o = (y * w + x) * 3;
+                    rgb[o] = (byte)r8;
+                    rgb[o + 1] = (byte)g8;
+                    rgb[o + 2] = (byte)b8;
                 }
             }
             return rgb;
@@ -371,16 +491,32 @@ namespace Antmicro.Renode.Peripherals.Video
         private void SetTe(bool on)
         {
             teOn = on;
-            tePhase = 0;
+            teHigh = false;
             TE.Set(false);
-            teTimer.Enabled = on;
+            teTimer.Enabled = false;
+            if(on)
+            {
+                teTimer.Value = 0;
+                teTimer.Limit = 15;
+                teTimer.Enabled = true;
+            }
         }
 
         private void OnTeTick()
         {
-            // 16 ticks per frame: TE high during tick 0 (vertical blanking), low otherwise.
-            tePhase = (tePhase + 1) % 16;
-            TE.Set(tePhase == 0);
+            if(!teOn)
+            {
+                teTimer.Enabled = false;
+                TE.Set(false);
+                return;
+            }
+            // Alternate 1/16 frame high (vertical blanking) and 15/16 frame low at 60 Hz (120 Hz edge rate).
+            teHigh = !teHigh;
+            TE.Set(teHigh);
+            teTimer.Enabled = false;
+            teTimer.Value = 0;
+            teTimer.Limit = teHigh ? 1UL : 15UL;
+            teTimer.Enabled = true;
         }
 
         // ---- PNG encoder (RGB8, no filtering) -----------------------------------------
@@ -424,27 +560,30 @@ namespace Antmicro.Renode.Peripherals.Video
             b[o] = (byte)(v >> 24); b[o + 1] = (byte)(v >> 16); b[o + 2] = (byte)(v >> 8); b[o + 3] = (byte)v;
         }
 
+        private static uint[] BuildCrcTable()
+        {
+            var table = new uint[256];
+            for(uint n = 0; n < 256; n++)
+            {
+                uint c = n;
+                for(int k = 0; k < 8; k++) { c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1; }
+                table[n] = c;
+            }
+            return table;
+        }
+
         private static uint Crc32(byte[] data)
         {
-            if(crcTable == null)
-            {
-                crcTable = new uint[256];
-                for(uint n = 0; n < 256; n++)
-                {
-                    uint c = n;
-                    for(int k = 0; k < 8; k++) { c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1; }
-                    crcTable[n] = c;
-                }
-            }
             uint crc = 0xFFFFFFFF;
             foreach(var b in data) { crc = crcTable[(crc ^ b) & 0xFF] ^ (crc >> 8); }
             return crc ^ 0xFFFFFFFF;
         }
 
-        private static uint[] crcTable;
+        private static readonly uint[] crcTable = BuildCrcTable();
 
         private const int PhysWidth = 240;
         private const int PhysHeight = 320;
+        private const int MaxRectLogEntries = 4096;
 
         private readonly IMachine machine;
         private readonly long dataOffset;
@@ -453,12 +592,14 @@ namespace Antmicro.Renode.Peripherals.Video
         private readonly List<byte> parameters = new List<byte>();
         private readonly Queue<ushort> readQueue = new Queue<ushort>();
         private readonly Dictionary<int, int> commandStats = new Dictionary<int, int>();
-        private readonly List<string> rectLog = new List<string>();
         private readonly Dictionary<int, int> madctlStats = new Dictionary<int, int>();
+        private readonly object statsLock = new object();
+        private readonly object frameLock = new object();
+        private readonly object clientsLock = new object();
         private int currentCommand;
         private int madctl, colmod;
-        private bool sleeping, displayOn, inverted, teOn;
-        private int tePhase;
+        private int backlightLevel = 15;
+        private bool sleeping, displayOn, inverted, teOn, teHigh;
         private int xs, xe, ys, ye, wx, wy, rx, ry;
         private long pixelsWritten;
     }

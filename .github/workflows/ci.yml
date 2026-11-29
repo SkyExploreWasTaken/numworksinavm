@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download and verify Renode 1.17.1 portable
+        run: |
+          $renodeVersion = '1.17.1'
+          $renodeUrl = "https://github.com/renode/renode/releases/download/v$renodeVersion/renode-$renodeVersion.windows-portable.zip"
+          $renodeSha256 = '226E7F984E9532847733EF3BEFE11063A225991E6AD7E7C1423D1F59EDF2E744'
+          $renodeDir = Join-Path $PWD "tools\renode\renode_$renodeVersion-portable"
+          if (-not (Test-Path (Join-Path $renodeDir 'renode.exe'))) {
+              New-Item -ItemType Directory -Force (Join-Path $PWD 'tools\renode') | Out-Null
+              $zip = Join-Path $PWD "tools\renode\renode-$renodeVersion.windows-portable.zip"
+              Invoke-WebRequest $renodeUrl -OutFile $zip
+              $h = (Get-FileHash $zip -Algorithm SHA256).Hash
+              if ($h -ne $renodeSha256) { throw "Renode zip SHA-256 mismatch: $h (expected $renodeSha256)" }
+              Expand-Archive $zip -DestinationPath (Join-Path $PWD 'tools\renode') -Force
+              Remove-Item $zip -Force -ErrorAction SilentlyContinue
+              if (-not (Test-Path (Join-Path $renodeDir 'renode.exe'))) { throw "renode.exe not found under $renodeDir after extraction" }
+          }
+
+      - name: Create .venv and install Python dependencies
+        run: |
+          python -m venv .venv
+          & .venv\Scripts\python.exe -m pip install --upgrade pip
+          & .venv\Scripts\python.exe -m pip install capstone==5.0.9 keystone-engine==0.9.2
+
+      - name: Run firmware-free test suite
+        run: pwsh -NoProfile -File emu/tests/run_all_tests.ps1

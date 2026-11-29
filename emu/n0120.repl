@@ -34,15 +34,19 @@ lptimer5: Timers.STM32H7_LPTIM @ sysbus 0x58003000
     -> exti@53
 
 
-// LCD: ST7789V on FMC bank 1 (command at 0x60000000, data at 0x60020000). TE output -> PB1.
-lcd: Video.N0120_ST7789V @ sysbus 0x60000000
-    TE -> gpioPortB@1
-
 // Keyboard matrix: rows GPIOA 1,0,2,3,6,7,8,10,15; columns GPIOC 1..6 (see NOTES.md).
 kbd: Miscellaneous.N0120_Keyboard @ sysbus 0x5FFFFFF0
     rowPort: gpioPortA
     columnPort: gpioPortC
 
+// LCD: ST7789V on FMC bank 1 (command at 0x60000000, data at 0x60020000). TE output -> PB1.
+lcd: Video.N0120_ST7789V @ sysbus 0x60000000
+    Keyboard: kbd
+    TE -> gpioPortB@1
+
+// ADC1 (16-bit, ISR.LDORDY, PCSEL). Channel 9 = PB0 = battery voltage (V / 2 vs 2.5 V ref).
+adc1: Analog.STM32H7_ADC1 @ sysbus 0x40022000
+    -> nvic@18
 
 // ADC3 of the H72x/H73x (12-bit, no PCSEL). Channels 0/1 = PC2/PC3 = keyboard columns 1/2 (analog view).
 adc3: Analog.STM32H73x_ADC3 @ sysbus 0x58026000
@@ -54,12 +58,13 @@ octospi1: SPI.N0120_OctoSpiFlash @ sysbus 0x52005000
     memory: extFlash
     -> nvic@92
 
-lcd:
-    Keyboard: kbd
-
-// Board glue: USB cable (VBUS sense on PA9) and USB OTG model fix-ups (see NOTES.md).
+// Board glue: USB cable (PA9), charger status (PC10), battery ADC (ADC1 ch9), backlight (PD3) and USB OTG model fix-ups (see NOTES.md).
 board: Miscellaneous.N0120_Board @ sysbus 0x5FFFFFE0
     vbusPort: gpioPortA
+    chargePort: gpioPortC
+    chargePin: 10
+    adc1: adc1
+    lcd: lcd
 
 // USB OTG HS (device mode): fork of Renode's DesignWare model with N0120 fixes (see NOTES.md).
 usb1: USB.N0120_DesignWare_USB_OTG @ sysbus 0x40040000

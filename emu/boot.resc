@@ -24,11 +24,12 @@ $flashTimePercent?=10
 octospi1 BusyTimePercent $flashTimePercent
 flashController BusyTimePercent $flashTimePercent
 
-cpu VectorTableOffset 0x08000000
+python "m = emulationManager.Instance.CurrentEmulation.Machines[0]; fc = m['sysbus.flashController']; b = fc.BootAddress; m['sysbus.cpu'].VectorTableOffset = b if b != 0 else 0x08000000; fc.ApplyBootAddress()"
 
 logLevel 3
 
 sysbus SetHookAfterPeripheralRead syscfg "if offset == 0x20: value = value | 0x100"
-sysbus SetHookAfterPeripheralRead gpioPortC "value = self.GetMachine()['sysbus.kbd'].MergeIdr(value) if offset == 0x10 else value"
-sysbus SetHookBeforePeripheralWrite nvic "self.Frequency = self.GetMachine()['sysbus.kbd'].CpuHz() // 8 if offset in (0x10, 0x14) else self.Frequency"
+sysbus SetHookAfterPeripheralRead gpioPortC "value = self.GetMachine()['sysbus.board'].MergePortCIdr(self.GetMachine()['sysbus.kbd'].MergeIdr(value)) if offset == 0x10 else value"
+sysbus SetHookBeforePeripheralWrite nvic "self.Frequency = max(1, self.GetMachine()['sysbus.kbd'].CpuHz() // 8) if offset in (0x10, 0x14) else self.Frequency"
 sysbus SetHookBeforePeripheralWrite gpioPortA "self.GetMachine()['sysbus.kbd'].OnRowPortWrite(offset, value)"
+sysbus SetHookBeforePeripheralWrite gpioPortD "self.GetMachine()['sysbus.board'].OnPortDWrite(offset, value)"

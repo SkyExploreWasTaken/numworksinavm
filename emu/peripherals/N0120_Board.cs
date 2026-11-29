@@ -1,36 +1,241 @@
-// Board-level glue for the N0120 emulation: the USB cable (VBUS sense on PA9).
+// Board-level glue for the N0120 emulation:
+//   - USB cable (VBUS sense on PA9),
+//   - charger status (PC10, active low),
+//   - battery voltage (ADC1 channel 9 on PB0),
+//   - backlight pulse dimming (PD3 -> LCD brightness),
+//   - RGB LED readout (TIM3 PWM).
 //
 // Like the keyboard, it sits on a 4-byte reserved slot only because Renode names
 // bus-registered peripherals; it reads as unmapped space.
 using System;
 using Antmicro.Renode.Core;
 using Antmicro.Renode.Logging;
+using Antmicro.Renode.Peripherals.Analog;
 using Antmicro.Renode.Peripherals.Bus;
 using Antmicro.Renode.Peripherals.GPIOPort;
+using Antmicro.Renode.Peripherals.Timers;
+using Antmicro.Renode.Peripherals.Video;
+using Antmicro.Renode.Time;
 
 namespace Antmicro.Renode.Peripherals.Miscellaneous
 {
     public class N0120_Board : IDoubleWordPeripheral, IKnownSize
     {
-        public N0120_Board(IMachine machine, BaseGPIOPort vbusPort, int vbusPin = 9)
+        public N0120_Board(
+            IMachine machine,
+            BaseGPIOPort vbusPort,
+            int vbusPin = 9,
+            BaseGPIOPort chargePort = null,
+            int chargePin = 10,
+            STM32H73x_ADC3 adc1 = null,
+            N0120_ST7789V lcd = null)
         {
             this.machine = machine;
             this.vbusPort = vbusPort;
             this.vbusPin = vbusPin;
+            this.chargePort = chargePort;
+            this.chargePin = chargePin;
+            this.adc1 = adc1;
+            this.lcd = lcd;
+            backlightOffTimer = new LimitTimer(machine.ClockSource, 1000000, this, "backlightOff", limit: 5000,
+                direction: Direction.Ascending, enabled: false, workMode: WorkMode.OneShot, eventEnabled: true);
+            backlightOffTimer.LimitReached += OnBacklightLongLow;
+            Reset();
         }
 
         public long Size => 4;
         public uint ReadDoubleWord(long offset) { return 0; }
         public void WriteDoubleWord(long offset, uint value) { }
-        public void Reset() { }
 
-        // ---- USB cable -----------------------------------------------------------------------
+        public void Reset()
+        {
+            backlightOffTimer.Enabled = false;
+            portDModer = 0xFFFFFFFFu;
+            portDOdr = 0;
+            pd3PrevOutput = false;
+            pd3PrevHigh = false;
+            pd3SeenHigh = false;
+            pd3LowUs = 0;
+            SetBacklightLevel(15);
+            vbusPort?.OnGPIO(vbusPin, UsbPlugged);
+            UpdateChargePin();
+            adc1?.SetChannelValue(BatteryAdcChannel, BatteryAdcRaw());
+        }
+
+        // ---- USB cable & charger status (PC10, active low) ---------------------------------
         // The kernel polls PA9 (OTG VBUS sense) about 10 times a second; plugging shows
         // "THE CALCULATOR IS CONNECTED" and makes it leave soft-disconnect.
         public bool UsbPlugged { get; private set; }
+        public bool IsCharging => chargingOverride ?? UsbPlugged;
 
-        public void PlugUsb() { UsbPlugged = true; vbusPort.OnGPIO(vbusPin, true); }
-        public void UnplugUsb() { UsbPlugged = false; vbusPort.OnGPIO(vbusPin, false); }
+        public void PlugUsb()
+        {
+            UsbPlugged = true;
+            vbusPort?.OnGPIO(vbusPin, true);
+            UpdateChargePin();
+        }
+
+        public void UnplugUsb()
+        {
+            UsbPlugged = false;
+            vbusPort?.OnGPIO(vbusPin, false);
+            UpdateChargePin();
+        }
+
+        public void SetCharging(bool charging)
+        {
+            chargingOverride = charging;
+            UpdateChargePin();
+        }
+
+        public void ClearChargingOverride()
+        {
+            chargingOverride = null;
+            UpdateChargePin();
+        }
+
+        public uint MergePortCIdr(uint idr)
+        {
+            uint bit = 1u << chargePin;
+            return IsCharging ? (idr & ~bit) : (idr | bit);
+        }
+
+        private void UpdateChargePin()
+        {
+            chargePort?.OnGPIO(chargePin, !IsCharging);
+        }
+
+        // ---- battery voltage (ADC1 ch9 / PB0) ----------------------------------------------
+        public int BatteryMillivolts
+        {
+            get => batteryMillivolts;
+            set
+            {
+                batteryMillivolts = Math.Max(2500, Math.Min(4500, value));
+                adc1?.SetChannelValue(BatteryAdcChannel, BatteryAdcRaw());
+            }
+        }
+
+        public uint BatteryAdcRaw()
+        {
+            long raw = (long)batteryMillivolts * 65535L / 5000L;
+            if(raw < 0) { return 0; }
+            if(raw > 65535) { return 65535; }
+            return (uint)raw;
+        }
+
+        // ---- backlight (PD3 pulse dimming) -------------------------------------------------
+        public int BacklightLevel
+        {
+            get => backlightLevel;
+            set => SetBacklightLevel(value);
+        }
+
+        public void PulseBacklight(int count = 1)
+        {
+            if(count <= 0) { return; }
+            SetBacklightLevel((backlightLevel - (count % 16) + 16) % 16);
+        }
+
+        public void OnPortDWrite(long offset, uint value)
+        {
+            switch(offset)
+            {
+                case 0x00: portDModer = value; break;
+                case 0x14: portDOdr = value & 0xFFFF; break;
+                case 0x18: portDOdr = (portDOdr & ~(value >> 16)) | (value & 0xFFFF); break;
+                case 0x1A: portDOdr &= ~(value & 0xFFFF); break;
+                default: return;
+            }
+            if(lcd == null) { return; }
+
+            bool isOutput = ((portDModer >> 6) & 3) == 1; // PD3
+            bool high = ((portDOdr >> 3) & 1) != 0;
+            if(!isOutput)
+            {
+                pd3PrevOutput = false;
+                pd3PrevHigh = false;
+                backlightOffTimer.Enabled = false;
+                return;
+            }
+            if(!pd3PrevOutput)
+            {
+                pd3PrevOutput = true;
+                pd3PrevHigh = high;
+                if(high) { pd3SeenHigh = true; }
+                return;
+            }
+            if(high == pd3PrevHigh) { return; }
+            pd3PrevHigh = high;
+
+            ulong nowUs = (ulong)machine.ElapsedVirtualTime.TimeElapsed.TotalMicroseconds;
+            if(high)
+            {
+                backlightOffTimer.Enabled = false;
+                if(!pd3SeenHigh)
+                {
+                    pd3SeenHigh = true;
+                    return;
+                }
+                ulong dtUs = nowUs >= pd3LowUs ? nowUs - pd3LowUs : 0;
+                if(dtUs >= 2000)
+                {
+                    // Waking from long-low shutdown restores full brightness (level 15).
+                    SetBacklightLevel(15);
+                }
+                else
+                {
+                    PulseBacklight(1);
+                }
+            }
+            else if(pd3SeenHigh)
+            {
+                pd3LowUs = nowUs;
+                backlightOffTimer.Enabled = false;
+                backlightOffTimer.Value = 0;
+                backlightOffTimer.Enabled = true;
+            }
+        }
+
+        private void OnBacklightLongLow()
+        {
+            backlightOffTimer.Enabled = false;
+            if(lcd != null && pd3SeenHigh && pd3PrevOutput && !pd3PrevHigh)
+            {
+                SetBacklightLevel(0);
+            }
+        }
+
+        private void SetBacklightLevel(int level)
+        {
+            backlightLevel = Math.Max(0, Math.Min(15, level));
+            if(lcd != null)
+            {
+                lcd.BacklightLevel = backlightLevel;
+            }
+        }
+
+        // ---- RGB LED (TIM3 PWM mode 2) -----------------------------------------------------
+        public string LedRgb()
+        {
+            var bus = machine.SystemBus;
+            uint cr1 = bus.ReadDoubleWord(Tim3Base + 0x00);
+            if((cr1 & 1u) == 0) { return "off"; }
+            uint arr = bus.ReadDoubleWord(Tim3Base + 0x2C);
+            long period = (long)arr + 1;
+            int r = PwmTo255(bus.ReadDoubleWord(Tim3Base + 0x34), period);
+            int g = PwmTo255(bus.ReadDoubleWord(Tim3Base + 0x38), period);
+            int b = PwmTo255(bus.ReadDoubleWord(Tim3Base + 0x3C), period);
+            return string.Format("({0}, {1}, {2})", r, g, b);
+        }
+
+        private static int PwmTo255(uint ccr, long period)
+        {
+            long on = period - (long)ccr;
+            if(on <= 0) { return 0; }
+            if(on >= period) { return 255; }
+            return (int)(on * 255 / period);
+        }
 
         // ---- 96-bit unique device ID (0x1FF1E800) ----------------------------------------------
         // The firmware derives the USB serial number from it. Kept per state in a 12-byte file
@@ -62,10 +267,21 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         }
 
         private const ulong UniqueIdAddress = 0x1FF1E800;
+        private const ulong Tim3Base = 0x40000400;
+        private const int BatteryAdcChannel = 9;
 
         private readonly IMachine machine;
-        private readonly BaseGPIOPort vbusPort;
-        private readonly int vbusPin;
+        private readonly BaseGPIOPort vbusPort, chargePort;
+        private readonly int vbusPin, chargePin;
+        private readonly STM32H73x_ADC3 adc1;
+        private readonly N0120_ST7789V lcd;
+        private readonly LimitTimer backlightOffTimer;
+        private bool? chargingOverride;
+        private int batteryMillivolts = 4000;
+        private int backlightLevel = 15;
+        private uint portDModer, portDOdr;
+        private bool pd3PrevOutput, pd3PrevHigh, pd3SeenHigh;
+        private ulong pd3LowUs;
     }
 }
 

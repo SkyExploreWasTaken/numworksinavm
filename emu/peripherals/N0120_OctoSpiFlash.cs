@@ -25,7 +25,7 @@ using Antmicro.Migrant.Hooks;
 
 namespace Antmicro.Renode.Peripherals.SPI
 {
-    public class N0120_OctoSpiFlash : IBytePeripheral, IWordPeripheral, IDoubleWordPeripheral, IKnownSize
+    public class N0120_OctoSpiFlash : IBytePeripheral, IWordPeripheral, IDoubleWordPeripheral, IKnownSize, IDisposable
     {
         public N0120_OctoSpiFlash(IMachine machine, MappedMemory memory, uint jedecId = 0x1F8917)
         {
@@ -59,11 +59,23 @@ namespace Antmicro.Renode.Peripherals.SPI
             fifo.Clear();
             writeBuffer.Clear();
             sr = 0;
-            pendingTrigger = false;
+            irWritten = false;
+            arWritten = false;
+            polling = false;
+            resetEnabled = false;
+            volatileWel = false;
+            pollTimer.Enabled = false;
+            pollTimer.Value = 0;
             status1 = 0; status2 = 0x02; status3 = 0x60;
             busyUntil = TimeInterval.Empty;
             commandStats.Clear();
             IRQ.Unset();
+        }
+
+        public void Dispose()
+        {
+            backing?.Dispose();
+            backing = null;
         }
 
         // ---- persistence ---------------------------------------------------------------------
@@ -123,7 +135,11 @@ namespace Antmicro.Renode.Peripherals.SPI
         public void WriteWord(long offset, ushort value)
         {
             if(offset == DR) { PushData(value, 2); return; }
-            WriteRegister(offset & ~3, value);
+            var aligned = offset & ~3;
+            var shift = (int)((offset & 2) * 8);
+            var mask = 0xFFFFu << shift;
+            var cur = ReadRegister(aligned);
+            WriteRegister(aligned, (cur & ~mask) | (((uint)value << shift) & mask));
         }
 
         public byte ReadByte(long offset)
@@ -135,7 +151,11 @@ namespace Antmicro.Renode.Peripherals.SPI
         public void WriteByte(long offset, byte value)
         {
             if(offset == DR) { PushData(value, 1); return; }
-            WriteRegister(offset & ~3, value);
+            var aligned = offset & ~3;
+            var shift = (int)((offset & 3) * 8);
+            var mask = 0xFFu << shift;
+            var cur = ReadRegister(aligned);
+            WriteRegister(aligned, (cur & ~mask) | (((uint)value << shift) & mask));
         }
 
         // ---- controller ------------------------------------------------------------------------------
@@ -159,7 +179,11 @@ namespace Antmicro.Renode.Peripherals.SPI
                 case CR:
                     if((value & 2) != 0) // ABORT
                     {
-                        fifo.Clear(); writeBuffer.Clear(); pendingTrigger = false; polling = false;
+                        fifo.Clear(); writeBuffer.Clear();
+                        irWritten = false; arWritten = false;
+                        polling = false;
+                        pollTimer.Enabled = false;
+                        pollTimer.Value = 0;
                         value &= ~2u;
                     }
                     regs[CR] = value;
@@ -173,14 +197,25 @@ namespace Antmicro.Renode.Peripherals.SPI
                     return;
             }
             regs[offset] = value;
-            // Indirect write with data only arms the transfer here; it runs when DR is filled.
-            if(offset == IR && FMode != 3)
+            if(offset == DLR && FMode == 0)
             {
-                if(AdMode == 0) { StartOperation(); } else { pendingTrigger = true; }
+                UpdateIrq();
+                return;
             }
-            else if(offset == AR && FMode != 3)
+            // Indirect write with data only arms the transfer here; it runs when DR is filled.
+            if(offset == IR)
             {
-                StartOperation();
+                irWritten = true;
+                if(FMode != 3 && (AdMode == 0 || arWritten)) { StartOperation(); }
+            }
+            else if(offset == AR)
+            {
+                arWritten = true;
+                if(FMode != 3 && AdMode != 0 && irWritten) { StartOperation(); }
+            }
+            else if(offset == CCR)
+            {
+                if(FMode != 3 && irWritten && (AdMode == 0 || arWritten)) { StartOperation(); }
             }
         }
 
@@ -193,24 +228,25 @@ namespace Antmicro.Renode.Peripherals.SPI
                 bool busy = polling || (FMode == 1 && fifo.Count > 0) || (FMode == 0 && writeBuffer.Count > 0);
                 if(busy) { s |= BUSY; }
                 // FIFO threshold: read side has data, or write side has room.
-                if(FMode == 1 && fifo.Count > 0) { s |= FTF; }
-                if(FMode == 0 && writeBuffer.Count < DataLength) { s |= FTF; }
+                if(IsFtfSet) { s |= FTF; }
                 s |= (uint)Math.Min(fifo.Count, 32) << 8;
                 return s;
             }
         }
 
+        private bool IsFtfSet => (FMode == 1 && fifo.Count > 0) || (FMode == 0 && (long)writeBuffer.Count < DataLength);
         private int FMode => (int)((Reg(CR) >> 28) & 3);
         private int IMode => (int)(Reg(CCR) & 7);
         private int AdMode => (int)((Reg(CCR) >> 8) & 7);
         private int AdSize => (int)((Reg(CCR) >> 12) & 3) + 1;
         private int DMode => (int)((Reg(CCR) >> 24) & 7);
-        private int DataLength => (int)Reg(DLR) + 1;
+        private long DataLength => (long)Reg(DLR) + 1L;
         private uint Reg(long o) => regs.TryGetValue(o, out var v) ? v : 0;
 
         private void StartOperation()
         {
-            pendingTrigger = false;
+            irWritten = false;
+            arWritten = false;
             var cmd = (int)(Reg(IR) & 0xFF);
             var addr = Reg(AR);
             commandStats[cmd] = commandStats.TryGetValue(cmd, out var n) ? n + 1 : 1;
@@ -234,8 +270,9 @@ namespace Antmicro.Renode.Peripherals.SPI
                     break;
                 case 1: // indirect read
                     fifo.Clear();
-                    foreach(var b in Execute(cmd, addr, null, DMode == 0 ? 0 : DataLength)) { fifo.Enqueue(b); }
-                    if(fifo.Count == 0) { Complete(); }
+                    var readLen = DMode == 0 ? 0 : (int)Math.Min(DataLength, Math.Max(256L, memory.Size));
+                    foreach(var b in Execute(cmd, addr, null, readLen)) { fifo.Enqueue(b); }
+                    if(fifo.Count == 0) { Complete(); } else { UpdateIrq(); }
                     break;
                 case 2: // automatic status polling
                     pollCmd = cmd; pollAddr = addr;
@@ -247,12 +284,12 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         private void EvaluatePolling()
         {
-            var bytes = Execute(pollCmd, pollAddr, null, Math.Max(1, Math.Min(4, DataLength)), countStats: false);
+            var bytes = Execute(pollCmd, pollAddr, null, (int)Math.Max(1L, Math.Min(4L, DataLength)));
             uint value = 0;
             for(int i = 0; i < bytes.Length; i++) { value |= (uint)bytes[i] << (8 * i); }
             uint mask = Reg(PSMKR), match = Reg(PSMAR);
             bool orMode = (Reg(CR) & (1u << 23)) != 0; // PMM
-            bool hit = orMode ? ((value & mask & match) != 0) : ((value & mask) == (match & mask));
+            bool hit = orMode ? (((~(value ^ match)) & mask) != 0) : ((value & mask) == (match & mask));
             if(hit)
             {
                 sr |= SMF;
@@ -303,6 +340,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             uint v = 0;
             for(int i = 0; i < width && fifo.Count > 0; i++) { v |= (uint)fifo.Dequeue() << (8 * i); }
             if(fifo.Count == 0 && FMode == 1) { Complete(); }
+            else if(FMode == 1) { UpdateIrq(); }
             return v;
         }
 
@@ -317,6 +355,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             var cr = Reg(CR);
             bool irq = ((sr & TEF) != 0 && (cr & (1u << 16)) != 0)
                     || ((sr & TCF) != 0 && (cr & (1u << 17)) != 0)
+                    || (IsFtfSet && (cr & (1u << 18)) != 0)
                     || ((sr & SMF) != 0 && (cr & (1u << 19)) != 0)
                     || ((sr & TOF) != 0 && (cr & (1u << 20)) != 0);
             IRQ.Set(irq);
@@ -337,7 +376,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             busyUntil = machine.ElapsedVirtualTime.TimeElapsed + TimeInterval.FromMicroseconds((ulong)Math.Max(1, ms * 1000 * BusyTimePercent / 100.0));
         }
 
-        private byte[] Execute(int cmd, uint addr, byte[] data, int readLength = 0, bool countStats = true)
+        private byte[] Execute(int cmd, uint addr, byte[] data, int readLength = 0)
         {
             var size = (uint)memory.Size;
             switch(cmd)
@@ -349,25 +388,25 @@ namespace Antmicro.Renode.Peripherals.SPI
                 case 0x35: return Fill(new byte[] { status2 }, readLength, repeat: true);
                 case 0x15: return Fill(new byte[] { status3 }, readLength, repeat: true);
                 case 0x06: status1 |= WEL; return new byte[0];
-                case 0x04: status1 &= unchecked((byte)~WEL); return new byte[0];
-                case 0x50: return new byte[0]; // volatile SR write enable
+                case 0x04: status1 &= unchecked((byte)~WEL); volatileWel = false; return new byte[0];
+                case 0x50: volatileWel = true; return new byte[0]; // volatile SR write enable
                 case 0x66: resetEnabled = true; return new byte[0];
                 case 0x99:
-                    if(resetEnabled) { status1 = 0; busyUntil = TimeInterval.Empty; }
+                    if(resetEnabled) { status1 = 0; volatileWel = false; busyUntil = TimeInterval.Empty; }
                     resetEnabled = false;
                     return new byte[0];
                 case 0xAB: return Fill(new byte[] { 0x16 }, readLength, repeat: true); // release power-down / device ID
                 case 0xB9: return new byte[0];
                 case 0x01: // WRSR (SR1[, SR2])
-                    if(RequireWel() && data != null)
+                    if(RequireWel(allowVolatile: true) && data != null)
                     {
                         if(data.Length > 0) { status1 = (byte)(data[0] & 0xFC); }
                         if(data.Length > 1) { status2 = data[1]; }
                         SetBusy(WriteStatusMs);
                     }
                     return new byte[0];
-                case 0x31: if(RequireWel() && data?.Length > 0) { status2 = data[0]; SetBusy(WriteStatusMs); } return new byte[0];
-                case 0x11: if(RequireWel() && data?.Length > 0) { status3 = data[0]; SetBusy(WriteStatusMs); } return new byte[0];
+                case 0x31: if(RequireWel(allowVolatile: true) && data?.Length > 0) { status2 = data[0]; SetBusy(WriteStatusMs); } return new byte[0];
+                case 0x11: if(RequireWel(allowVolatile: true) && data?.Length > 0) { status3 = data[0]; SetBusy(WriteStatusMs); } return new byte[0];
                 case 0x03: case 0x0B: case 0x3B: case 0x6B: case 0xBB: case 0xEB: case 0xE7: case 0x0C: case 0xEC:
                     if(readLength <= 0) { return new byte[0]; }
                     var outBytes = new byte[readLength];
@@ -401,9 +440,9 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
         }
 
-        private bool RequireWel()
+        private bool RequireWel(bool allowVolatile = false)
         {
-            if((status1 & WEL) == 0)
+            if((status1 & WEL) == 0 && !(allowVolatile && volatileWel))
             {
                 this.Log(LogLevel.Warning, "Flash write/erase ignored: write-enable latch not set");
                 return false;
@@ -414,6 +453,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 return false;
             }
             status1 &= unchecked((byte)~WEL); // WEL auto-clears when the operation starts
+            volatileWel = false;
             return true;
         }
 
@@ -421,20 +461,36 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             if(!RequireWel()) { return; }
             var size = (uint)memory.Size;
-            var start = (addr & ~(length - 1)) % size;
-            var ff = Enumerable.Repeat((byte)0xFF, (int)length).ToArray();
-            memory.WriteBytes(start, ff, 0, (int)length);
-            Persist(start, length);
+            if(size == 0 || length == 0) { return; }
+            var actualLen = Math.Min(length, size);
+            var start = (addr & ~(actualLen - 1)) % size;
+            if(start + actualLen > size) { actualLen = size - start; }
+            var ff = new byte[actualLen];
+            Array.Fill<byte>(ff, 0xFF);
+            memory.WriteBytes(start, ff, 0, (int)actualLen);
+            Persist(start, actualLen);
             SetBusy(ms);
         }
 
         private void Persist(uint start, uint length)
         {
-            if(backing == null) { return; }
-            var bytes = memory.ReadBytes(start, (int)length);
-            backing.Seek(start, SeekOrigin.Begin);
-            backing.Write(bytes, 0, bytes.Length);
-            backing.Flush();
+            if(backing == null || length == 0) { return; }
+            var size = (ulong)memory.Size;
+            if(size == 0) { return; }
+            var wrappedStart = (uint)((ulong)start % size);
+            var clampedLen = (int)Math.Min((ulong)length, size - wrappedStart);
+            if(clampedLen <= 0) { return; }
+            try
+            {
+                var bytes = memory.ReadBytes(wrappedStart, clampedLen);
+                backing.Seek(wrappedStart, SeekOrigin.Begin);
+                backing.Write(bytes, 0, bytes.Length);
+                backing.Flush();
+            }
+            catch(Exception e)
+            {
+                this.Log(LogLevel.Error, "Could not write {0} at 0x{1:X}: {2}", backingPath ?? "<backing>", wrappedStart, e.Message);
+            }
         }
 
         private static byte[] Fill(byte[] source, int length, bool repeat = false)
@@ -475,7 +531,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
         }
         private uint sr;
-        private bool pendingTrigger, polling, resetEnabled;
+        private bool irWritten, arWritten, polling, resetEnabled, volatileWel;
         private readonly Antmicro.Renode.Peripherals.Timers.LimitTimer pollTimer;
         private int writeCmd, pollCmd;
         private uint writeAddr, pollAddr;

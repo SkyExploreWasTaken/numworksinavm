@@ -19,6 +19,7 @@ import argparse
 import os
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 INT_BASE, INT_SIZE = 0x08000000, 0x100000
@@ -27,20 +28,39 @@ EXT_BASE, EXT_SIZE = 0x90000000, 0x800000
 
 def dfuse_elements(path):
     data = Path(path).read_bytes()
+    if len(data) < 11 + 16:
+        raise SystemExit(f"{path}: file too short ({len(data)} bytes) to be a DfuSe file")
     sig, ver, image_size, n_targets = struct.unpack_from("<5sBIB", data, 0)
     if sig != b"DfuSe":
-        raise SystemExit(f"{path}: not a DfuSe file")
+        raise SystemExit(f"{path}: not a DfuSe file (bad prefix signature {sig!r})")
+    payload_end = len(data) - 16
+    bcd_dev, pid, vid, bcd_dfu, ucsig, slen, crc = struct.unpack_from("<HHHH3sBI", data, payload_end)
+    if ucsig != b"UFD" or slen != 16:
+        raise SystemExit(f"{path}: bad DFU suffix (signature={ucsig!r}, length={slen})")
+    calc_crc = (zlib.crc32(data[:-4]) ^ 0xFFFFFFFF) & 0xFFFFFFFF
+    if calc_crc != crc:
+        raise SystemExit(f"{path}: DFU CRC32 mismatch (file=0x{crc:08X}, computed=0x{calc_crc:08X})")
+
     off = 11
     out = []
-    for _ in range(n_targets):
+    for t in range(n_targets):
+        if off + 274 > payload_end:
+            raise SystemExit(f"{path}: truncated target {t} header at offset {off}")
         tsig, alt, named, name, tsize, nel = struct.unpack_from("<6sBI255sII", data, off)
         if tsig != b"Target":
-            raise SystemExit(f"{path}: bad target signature at {off}")
+            raise SystemExit(f"{path}: bad target signature {tsig!r} at offset {off}")
         off += 274
-        for _ in range(nel):
+        for e in range(nel):
+            if off + 8 > payload_end:
+                raise SystemExit(f"{path}: truncated element {e} header in target {t} at offset {off}")
             addr, size = struct.unpack_from("<II", data, off)
-            out.append((addr, data[off + 8: off + 8 + size]))
-            off += 8 + size
+            off += 8
+            if off + size > payload_end:
+                raise SystemExit(f"{path}: element {e} in target {t} overflows payload (off={off}, size={size}, end={payload_end})")
+            out.append((addr, data[off:off + size]))
+            off += size
+    if off != payload_end:
+        raise SystemExit(f"{path}: unconsumed bytes after targets (parsed to {off}, expected {payload_end})")
     return out
 
 
@@ -53,10 +73,21 @@ def main():
     ap.add_argument("--force", action="store_true", help="overwrite an existing state")
     a = ap.parse_args()
 
+    if a.uid is not None:
+        try:
+            uid = bytes.fromhex(a.uid)
+        except ValueError:
+            raise SystemExit("--uid must be 24 hex digits")
+        if len(uid) != 12:
+            raise SystemExit("--uid must be 24 hex digits")
+    else:
+        uid = os.urandom(12)
+
     state = Path(a.state)
-    if (state / "extflash.bin").exists() and not a.force:
-        raise SystemExit(f"{state} already holds a state (use --force to overwrite)")
-    state.mkdir(parents=True, exist_ok=True)
+    existing = [f for f in ("extflash.bin", "intflash.bin", "snapshot.save") if (state / f).exists()]
+    if existing and not a.force:
+        raise SystemExit(f"{state} already holds a state ({', '.join(existing)}; use --force to overwrite)")
+
     intf = bytearray(b"\xff" * INT_SIZE)
     ext = bytearray(b"\xff" * EXT_SIZE)
 
@@ -78,14 +109,12 @@ def main():
     for addr, f in a.overlay:
         place(int(addr, 0), Path(f).read_bytes(), f"overlay {f}")
 
+    state.mkdir(parents=True, exist_ok=True)
     for name in ("intflash.opt", "snapshot.save", "snapshot.save.dll-sha256"):
         if (state / name).exists():
             (state / name).unlink()
     (state / "intflash.bin").write_bytes(intf)
     (state / "extflash.bin").write_bytes(ext)
-    uid = bytes.fromhex(a.uid) if a.uid else os.urandom(12)
-    if len(uid) != 12:
-        raise SystemExit("--uid must be 24 hex digits")
     (state / "device_uid.bin").write_bytes(uid)
     for addr, blob in elements:
         if addr in (EXT_BASE, EXT_BASE + 0x400000) and len(blob) > 0x20:

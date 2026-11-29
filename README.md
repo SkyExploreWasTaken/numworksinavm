@@ -42,6 +42,9 @@ random unique ID (the USB serial number). The first boot then does what a new ca
   next `start.ps1` resumes from it. `start.ps1 -Cold` is the reset button.
 - Several states can coexist: `start.ps1 -StateDir <folder>`.
 - Headless/scripted runs: `run.ps1`, `scenario.ps1 -Steps 'run 4','tap OK','shot home'`.
+- Live viewer (`emu\viewer.py`): uses conditional frame polling (`F <lastVer>` on the LCD front-end so pixels are only sent when the screen changes) and shows Shift (yellow) and Alpha (blue) legends on the clickable keypad.
+- Board hardware models also cover battery voltage (`ADC1` ch 9 / `BatteryMillivolts`), charger status (`PC10` / `IsCharging`), backlight pulse dimming (`PD3` / `BacklightLevel`), and RGB LED PWM readout (`TIM3` / `LedRgb`).
+- Automated tests: `emu\tests\run_all_tests.ps1` runs the emulator test suite locally and in GitHub Actions CI.
 
 ## USB to Windows (optional)
 
@@ -86,6 +89,6 @@ See docs/ARCHITECTURE.md ("DFU update speed", "Read timings").
 
 ## Licence
 
-The code in this repository is MIT-licensed (see [LICENSE](LICENSE)); one file family
-(`emu/peripherals/usb/`) is a modified copy of Renode's MIT-licensed DesignWare USB OTG model
-and keeps Antmicro's copyright notice. See CREDITS.md.
+The code in this repository is MIT-licensed (see [LICENSE](LICENSE)); `emu/peripherals/usb/` and
+`emu/stm32h7_n0120_base.repl` are derived from Renode's MIT-licensed files and keep Antmicro's
+copyright notice. See CREDITS.md.

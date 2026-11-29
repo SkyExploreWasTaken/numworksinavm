@@ -24,7 +24,8 @@ Interactive: the live window with a clickable keypad. "Power off" saves the stat
 
 Scripted / headless:
 
-```powershell.\run.ps1 5                       # 5 emulated seconds, state dump each second
+```powershell
+.\run.ps1 5                       # 5 emulated seconds, state dump each second
 .\run.ps1 5 -FastBoot             # skips the signature check (breaks fidelity, see below)
 .\scenario.ps1 -Steps 'run 4','shot lang','tap OK','run 1.5','tap OK','run 2','shot home'
 ```
@@ -155,7 +156,7 @@ A Renode snapshot only loads with the exact model DLL it was saved with: adding 
 
 ## Incident: the NumWorks website update (2026-11-28 18:42-18:48)
 
-the owner ran the official online updater (my.numworks.com, WebUSB/DFU) against the attached VM. Diagnosis (backup with SHA-256s: `..\state_backup_updatefail_20261128-185118`):
+The owner ran the official online updater (my.numworks.com, WebUSB/DFU) against the attached VM. Diagnosis (backup with SHA-256s: `..\state_backup_updatefail_20261128-185118`):
 - The update itself succeeded. It wrote Epsilon **26.4.1** (commit 8cfe798) completely into slot B (0x90400000-0x9057C05F) and erased slot A's persisting-bytes sector (0x903F0000). Slot A and every other block were unchanged. On its first boot, 26.4.1 replaced the bootloader in internal flash (14803 bytes differ from 26.4.0; pseudo-OTP and option bytes unchanged) through the flash controller model, as on hardware.
 - Then the updater makes the calculator leave DFU and reset. The VM died at that reset (boot-address bug above), so the updater stalled waiting for the device. The next cold boot died again when 26.4.1 reset itself after updating the bootloader. A Renode left stuck in `Load` of the snapshot saved during the stall (pid 292452, no machine loaded) then kept port 4445 and the DLL busy, so later starts and `connect-usb.ps1` talked to a VM-less Renode: black screen even after deleting `snapshot.save`.
 - The state is a valid, updated 26.4.1 calculator: booted headless (with the reset fix) it shows the language picker. Nothing had to be restored.
@@ -221,7 +222,7 @@ Fidelity impact of the speed settings (defaults in `boot.resc`, `start.ps1`, `co
 
 ### Same-version reinstall (26.4.0 over 26.4.0) and emu\state back to 26.4.0 (2026-11-28 23:40)
 
-- the owner's real calculator stays on 26.4.0. `emu\state` is again the pristine 26.4.0 device (copy of `..\state_backup_20261128`, no snapshot: the next start cold-boots 26.4.0). The 26.4.1 state it held is in `..\state_backup_26.4.1_20261128-233809` (SHA256SUMS). `..\state_26.4.0_clean` is another pristine copy for `start.ps1 -StateDir`.
+- The owner's real calculator stays on 26.4.0. `emu\state` is again the pristine 26.4.0 device (copy of `..\state_backup_20261128`, no snapshot: the next start cold-boots 26.4.0). The 26.4.1 state it held is in `..\state_backup_26.4.1_20261128-233809` (SHA256SUMS). `..\state_26.4.0_clean` is another pristine copy for `start.ps1 -StateDir`.
 - What the website wrote for 26.4.0 -> 26.4.1 (flash diffs + SETUP log): the slot that was not running (slot B, 0x90400000-0x9057C05F), 0x903F0000 erased; a read-back (UPLOAD) of the written data; set address 0x08000000 + zero-length DNLOAD (leave); after the reboot it wrote data back through the SRAM alternate setting (presumably the calculator's RAM storage: scripts/settings it had read before) and the firmware wrote its persisting bytes (device name "Ma calculatrice") at 0x907F0000. The DFU payloads are not logged, so the exact SRAM addresses are inferred, not measured.
 - `reinstall-samever.ps1`: one click, connects the VM if needed (refuses if a real calculator is plugged in), finds the running slot from the DFU string (`@Flash/0x90030000/...` = running A; `@Flash/0x90000000/.../0x90430000/...` = running B), writes the .dfu's blank 64 KB block for the target side and the 26.4.0 image of the OTHER slot with dfu-util, then leave; waits for the calculator to come back. Test (26.4.0 copy, Windows path): written in 52.6 s, back after 54.7 s, PASS, slot B byte-identical to the 26.4.0 slot B element. Python-client runs 1 and 2 (`tests\update_replay.py --blank 0x907F0000`): same results, run 2 byte-identical to run 1, internal flash unchanged (same bootloader version: no rewrite).
 - Bootloader rule (26.4.0 bootloader, 0x080091E4-0x08009344): check slot A, check slot B; if both are valid it compares the version strings and boots the higher one; with equal versions it boots slot A. So after a same-version reinstall the calculator keeps running slot A and the next update targets slot B again; it never flips to B unless B has a higher version or A is invalid. This is the real bootloader code, so the real calculator behaves the same.
@@ -243,7 +244,7 @@ Fidelity impact of the speed settings (defaults in `boot.resc`, `start.ps1`, `co
 ### Status after the fixes (2026-11-28 19:05)
 
 - Reset fix: built and installed (`N0120Peripherals.dll`, SHA-256 starting f60e7e52 in `peripherals\bin` and in the Renode folder). Tested on copies: SYSRESETREQ while running (bootloader runs again, screen back), cold boot (26.4.1 from slot B, language picker), save + load in a new Renode process, and SYSRESETREQ after that resume.
-- `connect-usb.ps1` / `disconnect-usb.ps1`: monitor retries and the no-machine check done; the check was tested against the stuck Renode (it printed its PID). A full attach run with the new version is still to do.
+- `connect-usb.ps1` / `disconnect-usb.ps1`: monitor retries and the no-machine check done; the check was tested against the stuck Renode (it printed its PID). (At 19:05, a full attach run with the new version was still pending; completed later at 22:15 above.)
 - Website-style replay (`tests\update_replay.py`, from the pre-update backup `..\state_backup_20261128`): the first run wrote 26.4.1 to slot B, the VM went through three boots by itself (update reset, then 26.4.1 rewrote the bootloader and reset again) and ended on "THE CALCULATOR IS CONNECTED"; its PASS check was too strict (one PC read hit an exception-return value). Second run: the VM again came back by itself into 26.4.1 (6 slot checks = 3 boots, PC samples all in slot B), but the USB/IP re-enumeration check timed out: after the calculator resets itself, the device does not come back on the existing USB/IP export. Resolved by the USB reconnect change above. The Python replay keeps one USB/IP session open, so it can't show the reconnect: use `tests\update_replay_windows.py` instead.
 - `emu\state` = the updated calculator (26.4.1 in slot B, 26.4.1 bootloader, option bytes unchanged), identical to the backup `..\state_backup_updatefail_20261128-185118`. There is no `snapshot.save`, so the next `start.ps1` (or `connect-usb.cmd`) cold-boots into 26.4.1 (language picker, settings reset by the update). Nothing is running and nothing is attached.
 
@@ -277,11 +278,15 @@ Fidelity impact of the speed settings (defaults in `boot.resc`, `start.ps1`, `co
 | `..\tools\scripts\disasm.py` | Capstone helper (`at <addr> [len]`, `callers <addr>`). Set `DISASM_IMAGE=ext` for external flash |
 | `..\docs\` | ST7789V datasheet and NumWorks schematic (older STM32F730 board; used for LCD and keyboard behaviour only) |
 
-## Memory image
+## Memory image (historical: initial bring-up before `make_state.py` and `N0120_OctoSpiFlash`)
+
+Originally, before `make_state.py` and `N0120_OctoSpiFlash` were added, the machine booted from manual binary extracts:
 
 - `0x08000000`: `firmware\extracted\0x08000000.bin` (bootloader from the 26.4.0 .dfu)
 - `0x90000000`: `firmware\extracted\0x90000000.bin` (slot A from the .dfu), overlaid from `0x90030000` with `dumps\extflash_0x90030000.bin` (real device content: slot B, persisting bytes, ...)
-- External flash is a plain 8 MB MappedMemory, a stand-in for the OCTOSPI memory-mapped window.
+- External flash was a plain 8 MB MappedMemory stand-in for the OCTOSPI memory-mapped window.
+
+Current setup: `emu\make_state.py` builds `intflash.bin`, `extflash.bin`, and `device_uid.bin` directly from a `.dfu` file, and `N0120_FlashController` + `N0120_OctoSpiFlash` back both flashes persistently.
 
 ## Root cause of the slow signature check (fixed)
 
@@ -328,24 +333,30 @@ Symptom: the bootloader's slot check (`0x08007F04`: SHA-512 + Ed25519 in softwar
 
 ## Known gaps / next steps
 
-- Storage-full behaviour is not verified yet. Filling storage through the keypad is slow: copy/paste in the editor only adds one line per round.
+- Storage-full behaviour is not verified yet (filling storage through USB DFU writes or the online tools would be faster than the keypad editor).
 - The real device's pseudo-OTP content is unknown (not readable over normal-mode DFU); the VM's comes from its own first boot (`60 FE` at 0x0807FA00).
 - Flash ECC errors, the flash CRC unit, the 1 KB OTP area (PG_OTP) and read-while-write stalls are not modelled.
-- Battery, charging, backlight and LED are not modelled yet. Findings so far (kernel 26.4.0 reverse-engineered; the N0120 kernel drivers are not in the public Epsilon source):
-  - Battery voltage: ADC1 (0x40022000, 16-bit) channel 9 = PB0 (analog), single conversion, DR read at +0x40; the kernel computes V = raw / 65535 x 2.5 x 2 (2.5 V reference, divider by 2). ADC1 is still Renode's `STM32H7_ADC` (`adcM1S2`); plan: replace it with the `STM32H73x_ADC3` model (needs ISR.LDORDY, PCSEL) and feed channel 9 from a battery voltage setting.
-  - Charging: PC10 input with pull-up, `isCharging = !PC10` (charger status, active low). Renode does not model pull-ups, so PC10 reads 0 and the firmware believes it is always charging (the icon in the status bar).
-  - VBUS: PA9 (`board PlugUsb` / `UnplugUsb`, already modelled).
-  - Backlight: PD3, pulse dimming. Enable = PD3 high, level starts at 15 (max); each low pulse (~20 us) lowers the level by one, modulo 16. `setBrightness(b)` uses level = b >> 4 and sends (current - new) mod 16 pulses (kernel 0x9000100C / 0x90001044 / 0x90001060). Long low = off.
-  - RGB LED: TIM3 PWM mode 2, CH1 = PB4 (red), CH2 = PB5 (green), CH3 = PC8 (blue), ARR 57; brightness = (ARR + 1 - CCRx) / (ARR + 1). TIM1 (OC1REF as TRGO) gates TIM3 for blinking (kernel 0x900038C4). At home with "charging" it shows CCR 1/24/58 = orange.
+- Battery, charging, backlight and LED (hardware findings from kernel 26.4.0, and what is now modelled vs remaining):
+  - **Implemented** in `N0120_Board.cs` + `n0120.repl` + `boot.resc`:
+    - **Battery voltage**: `adc1` (`STM32H7_ADC1` at `0x40022000`, 16-bit, `ISR.LDORDY`, `PCSEL`) channel 9 (`PB0`) is driven by `board.BatteryMillivolts` (default `4000` mV, clamped `2500`–`4500`, raw `mV * 65535 / 5000` for the 2.5 V reference + 1/2 divider).
+    - **Charging**: `PC10` (active low, `isCharging = !PC10`) is driven by `board.IsCharging` (defaults to `UsbPlugged`, overridable via `SetCharging`/`ClearChargingOverride`) and merged into `GPIOC.IDR` reads by `MergePortCIdr`.
+    - **VBUS**: `PA9` (`board PlugUsb` / `UnplugUsb`).
+    - **Backlight**: `board.OnPortDWrite` hooks `gpioPortD` writes to `PD3` (pulse dimming: short low pulses `< 2000` us step `BacklightLevel` down mod 16; long low `>= 5000` us turns off to level 0; waking from a long low `>= 2000` us restores level 15) and updates `lcd.BacklightLevel`.
+    - **RGB LED**: `board.LedRgb()` reads `TIM3` (`0x40000400`) PWM mode 2 (`CR1`, `ARR`, `CCR1`–`CCR3`) and returns `"off"` or `"(r, g, b)"`.
+  - **Remaining gaps**: `TIM1` (`OC1REF` as `TRGO`) gating of `TIM3` for LED blinking is not modelled in `LedRgb()`, and `viewer.py` does not yet render live backlight dimming or an RGB LED indicator.
   - `hw_dump.py` (run with `include @emu/hw_dump.py` in the monitor) prints the GPIO, clock-enable, timer and ADC configuration; `adc3 Stats` counts conversions per channel.
-- Storage-full behaviour is still untested; filling storage through USB (DFU writes, or the NumWorks online tools) would be faster than the keypad.
 - Differential testing against the real calculator (same inputs, compare screens/USB answers) is not set up.
-- WebUSB from a browser (my.numworks.com in Chrome/Edge) has not been tried with the attached VM: it needs a person to pick the device in the browser's chooser.
-- After the 2026-11-28 USB fixes, `state\snapshot.save` (saved at 18:07 with the previous DLL) will be set aside by `start.ps1` and the VM cold-boots once.
 - Only EP0 (DFU/WebUSB control) has been exercised over USB.
-- A backup of `state\` from before the 2026-11-28 model changes is in `..\state_backup_20261128`.
-- No live window yet. Screenshots come from `shot`; a live viewer could poll `lcd SaveScreenshot` or expose the framebuffer.
 - The ST7789V model handles 16 bpp writes only (COLMOD 0x55/0x05, which is what the firmware uses).
 - Unhandled accesses remaining in the bootloader: OCTOSPI1, CRS, DMAMUX2. Renode also logs GPIO OTYPER bits as unhandled (open-drain isn't modelled; the keyboard model doesn't need it).
+
+## Reliability & fidelity hardening pass (2026-11-29)
+
+- **LPTIM lazy ISR** (`peripherals\STM32H7_LPTIM.cs`): evaluates `ISR` and counter state lazily (`SyncLazyState`/`RebaseLazyState` on `ISR`/`ICR`/`PRESC` accesses) instead of firing periodic timer ticks when interrupts are disabled.
+- **Internal flash & OCTOSPI fixes** (`peripherals\N0120_FlashController.cs`, `peripherals\N0120_OctoSpiFlash.cs`): `EnsureHookSynced()` and bounds-checked dirty flash-word tracking in `FlashController`; `IDisposable` backing-file cleanup, 8/16-bit register access support, abort/reset state cleanup, and `DLR` IRQ updates in `OctoSpiFlash`.
+- **USB OTG thread-safety + EP0 STALL** (`peripherals\usb\N0120_DesignWare_USB_OTG*.cs`): added `pendingHostLock` and `fifoLock` synchronization between the USB/IP host thread and CPU thread, clean endpoint and setup-wrapper resets, a `MaxPendingOutPackets` (256) queue cap, immediate `SNAK` `inNakEffectiveFlag` handling, and `STALL` handshake state/events (`IsStalled`, `ClearStall`, `Stalled`) so stalled control transfers abort cleanly instead of hanging.
+- **Battery, charging, backlight, and LED models** (`peripherals\N0120_Board.cs`, `n0120.repl`, `peripherals\N0120_ST7789V.cs`, `boot.resc`): added `STM32H7_ADC1` ch 9 battery voltage, `PC10` active-low charger state, `PD3` pulse-dimming backlight level tracking, and `TIM3` RGB LED readout.
+- **Conditional LCD frame polling + viewer improvements** (`peripherals\N0120_ST7789V.cs`, `viewer.py`): frontend `F <lastVer>` command returns `'U'` + version when unchanged instead of resending the full RGB frame; `viewer.py` adds Shift (yellow) and Alpha (blue) keypad legends, non-blocking monitor/USB/screenshot workers, resize centering, and focus-out key release.
+- **Tests & CI**: added `emu\tests\peripherals_selftest.py`, `emu\tests\run_all_tests.ps1`, and a GitHub Actions CI workflow.
 
 

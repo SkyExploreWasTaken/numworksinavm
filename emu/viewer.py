@@ -14,6 +14,7 @@ PC keyboard bindings:
   F10 sin  F11 cos  F12 tan   p -> pi   r -> sqrt   s -> x^2   e -> x10^x   a -> Ans
 """
 import argparse
+import re
 import socket
 import threading
 import time
@@ -24,19 +25,16 @@ W, H = 320, 240
 
 # (primary, shift, alpha, key name, row, column, column span) on the N0120 face.
 # shift = yellow (2nd/Shift), alpha = blue (Alpha mode)
-# Layout matches physical N0120: 10 rows × 6 cols, with navigation at top
-# Based on official Epsilon keyboard mappings
+# Layout matches physical N0120: 10 rows x 6 cols, with navigation at top.
 KEYPAD = [
-    # row 0: Home, On/Off, (gap), Up, OK
+    # row 0: Home, On/Off, Up, OK
     ("Home", "", "", "Home", 0, 0, 1), ("On/Off", "", "", "OnOff", 0, 1, 1),
-    ("", "", "", "None", 0, 2, 1), ("▲", "", "", "Up", 0, 3, 1), ("OK", "", "", "OK", 0, 5, 1),
-    # row 1: (gap), (gap), Left, (gap), Right, Back
-    ("", "", "", "None", 1, 0, 1), ("", "", "", "None", 1, 1, 1),
-    ("◀", "", "", "Left", 1, 2, 1), ("", "", "", "None", 1, 3, 1), ("▶", "", "", "Right", 1, 4, 1), ("Back", "", "", "Back", 1, 5, 1),
-    # row 2: (gap), (gap), (gap), Down, (gap), (gap)
-    ("", "", "", "None", 2, 0, 1), ("", "", "", "None", 2, 1, 1),
-    ("", "", "", "None", 2, 2, 1), ("▼", "", "", "Down", 2, 3, 1), ("", "", "", "None", 2, 4, 1), ("", "", "", "None", 2, 5, 1),
-    # row 3: shift, alpha, x,n/t, var, toolbox, backspace
+    ("▲", "", "", "Up", 0, 3, 1), ("OK", "", "", "OK", 0, 5, 1),
+    # row 1: Left, Right, Back
+    ("◀", "", "", "Left", 1, 2, 1), ("▶", "", "", "Right", 1, 4, 1), ("Back", "", "", "Back", 1, 5, 1),
+    # row 2: Down
+    ("▼", "", "", "Down", 2, 3, 1),
+    # row 3: shift, alpha, x,n,t, var, toolbox, backspace
     ("shift", "", "", "Shift", 3, 0, 1), ("alpha", "ALPHA", "", "Alpha", 3, 1, 1),
     ("x,n,t", "cut", ":", "XNT", 3, 2, 1),
     ("var", "copy", ";", "Var", 3, 3, 1),
@@ -80,6 +78,10 @@ PC_KEYS = {
     "p": "Pi", "r": "Sqrt", "s": "Square", "e": "EE", "a": "Ans",
 }
 
+_PROMPT_RE = re.compile(r"\((n0120|monitor)\)\s*$")
+_TELNET_IAC_RE = re.compile(rb"\xff[\xfb-\xfe].|\xff.")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
 
 class Frontend:
     """Connection to the LCD model's front-end server (frames + keys)."""
@@ -88,92 +90,154 @@ class Frontend:
         self.port = port
         self.sock = None
         self.lock = threading.Lock()
-        self.frame = None
-        self.version = None
+        self._sock_lock = threading.Lock()
+        self.latest = None  # (version, frame_bytes)
+        self.connected = False
         self.alive = True
 
     def connect(self, timeout=60):
         deadline = time.time() + timeout
-        while time.time() < deadline:
+        while self.alive and time.time() < deadline:
             try:
-                self.sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
-                self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                with self._sock_lock:
+                    if not self.alive:
+                        s.close()
+                        return False
+                    self.sock = s
+                with self.lock:
+                    self.connected = True
                 return True
             except OSError:
                 time.sleep(0.5)
+        with self.lock:
+            self.alive = False
         return False
 
-    def _recv_exact(self, n):
+    def close(self):
+        with self.lock:
+            self.alive = False
+        with self._sock_lock:
+            if self.sock is not None:
+                try:
+                    self.sock.close()
+                except OSError:
+                    pass
+                self.sock = None
+
+    @staticmethod
+    def _recv_exact(sock, n):
         buf = bytearray()
         while len(buf) < n:
-            chunk = self.sock.recv(n - len(buf))
+            chunk = sock.recv(n - len(buf))
             if not chunk:
                 raise ConnectionError("front-end closed")
             buf += chunk
         return bytes(buf)
 
     def poll_frames(self, fps):
-        period = 1.0 / fps
+        period = 1.0 / max(1, fps)
+        last_ver = None
         while self.alive:
             t0 = time.time()
             try:
-                with self.lock:
-                    self.sock.sendall(b"F\n")
-                    head = self._recv_exact(5)
-                    data = self._recv_exact(W * H * 3)
-                self.version = int.from_bytes(head[1:5], "little")
-                self.frame = data
+                with self._sock_lock:
+                    s = self.sock
+                    if s is None:
+                        break
+                    req = b"F\n" if last_ver is None else f"F {last_ver}\n".encode()
+                    s.sendall(req)
+                    head = self._recv_exact(s, 5)
+                    tag = head[0:1]
+                    ver = int.from_bytes(head[1:5], "little")
+                    if tag == b"F":
+                        data = self._recv_exact(s, W * H * 3)
+                    elif tag == b"U":
+                        data = None
+                    else:
+                        raise ConnectionError(f"unexpected frame header: {head!r}")
+                if data is not None:
+                    with self.lock:
+                        self.latest = (ver, data)
+                    last_ver = ver
             except (OSError, ConnectionError):
-                self.alive = False
+                with self.lock:
+                    self.alive = False
                 return
             time.sleep(max(0.0, period - (time.time() - t0)))
 
     def key(self, name, down):
-        try:
-            with self.lock:
+        with self._sock_lock:
+            if self.sock is None:
+                return
+            try:
                 self.sock.sendall(f"K {name} {1 if down else 0}\n".encode())
+            except OSError:
+                pass
+
+
+def _clean_monitor_bytes(raw):
+    stripped = _TELNET_IAC_RE.sub(b"", raw)
+    text = stripped.decode("ascii", errors="replace")
+    text = _ANSI_RE.sub("", text)
+    return "".join(ch for ch in text if ch in ("\r", "\n") or 0x20 <= ord(ch) <= 0x7E)
+
+
+def _monitor_connect(port, timeout=10.0):
+    last_err = None
+    for _ in range(10):
+        try:
+            return socket.create_connection(("127.0.0.1", port), timeout=timeout)
+        except OSError as e:
+            last_err = e
+            time.sleep(0.2)
+    raise last_err
+
+
+def _read_until_prompt(sock, min_len=0, timeout=5.0, wait_eof=False):
+    buf = bytearray()
+    deadline = time.time() + timeout
+    sock.settimeout(0.3)
+    while time.time() < deadline:
+        try:
+            d = sock.recv(65536)
         except OSError:
-            pass
+            clean = _clean_monitor_bytes(bytes(buf))
+            if not wait_eof and len(clean) >= min_len and _PROMPT_RE.search(clean):
+                return clean
+            continue
+        if not d:
+            break
+        buf += d
+        if not wait_eof:
+            clean = _clean_monitor_bytes(bytes(buf))
+            if len(clean) >= min_len and _PROMPT_RE.search(clean):
+                return clean
+    return _clean_monitor_bytes(bytes(buf))
 
 
-def monitor_command(port, commands, wait=1.0):
-    """Send commands to the Renode monitor (telnet-style socket)."""
-    with socket.create_connection(("127.0.0.1", port), timeout=30) as s:
-        time.sleep(0.3)
+def monitor_command(port, commands, timeout=10.0):
+    """Send commands to the Renode monitor (telnet-style socket), waiting for prompt."""
+    with _monitor_connect(port, timeout=max(5.0, timeout)) as s:
+        _read_until_prompt(s, timeout=1.5)
         for c in commands:
             s.sendall((c + "\n").encode())
-            time.sleep(wait)
-        try:
-            s.settimeout(2)
-            s.recv(65536)
-        except OSError:
-            pass
+            is_quit = c.strip().lower() == "quit"
+            _read_until_prompt(
+                s,
+                min_len=len(c.strip()) + 4,
+                timeout=1.5 if is_quit else timeout,
+                wait_eof=is_quit,
+            )
 
 
-def monitor_query(port, command, timeout=3.0):
-    """Run one monitor command and return its text output."""
-    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
-        time.sleep(0.3)
-        try:
-            s.settimeout(0.3)
-            s.recv(65536)  # banner / telnet negotiation
-        except OSError:
-            pass
+def monitor_query(port, command, timeout=4.0):
+    """Run one monitor command and return its cleaned text output."""
+    with _monitor_connect(port, timeout=max(3.0, timeout)) as s:
+        _read_until_prompt(s, timeout=1.5)
         s.sendall((command + "\n").encode())
-        out = b""
-        end = time.time() + timeout
-        s.settimeout(0.3)
-        while time.time() < end:
-            try:
-                d = s.recv(65536)
-            except OSError:
-                if out:
-                    break
-                continue
-            if not d:
-                break
-            out += d
-        return out.decode(errors="replace")
+        return _read_until_prompt(s, min_len=len(command.strip()) + 4, timeout=timeout)
 
 
 class Viewer:
@@ -184,70 +248,61 @@ class Viewer:
         self.root.title("NumWorks N0120 (Renode)")
         self.root.configure(bg="#2b2b2b")
         self.root.resizable(True, True)
-        self.scale = args.scale
+        self.scale = max(1, args.scale)
 
-        # Fixed screen size at configured scale (e.g. 640x480 at scale=2)
-        self.screen_w = 320 * self.scale
-        self.screen_h = 240 * self.scale
+        self.screen_w = W * self.scale
+        self.screen_h = H * self.scale
 
-        # Main container - does NOT expand, just holds content centered
         container = tk.Frame(self.root, bg="#2b2b2b")
         container.pack(padx=12, pady=12)
 
         # Screen with subtle bezel frame
         screen_bezel = tk.Frame(container, bg="#1a1a1a", bd=0)
         screen_bezel.pack(pady=(0, 8))
-        # Screen frame - FIXED size, maintains 4:3
         self.screen_frame = tk.Frame(screen_bezel, bg="black", bd=0, width=self.screen_w, height=self.screen_h)
         self.screen_frame.pack(padx=3, pady=3)
-        self.screen_frame.pack_propagate(False)  # don't shrink
+        self.screen_frame.pack_propagate(False)
 
-        # Canvas fills screen_frame, centers image
         self.canvas = tk.Canvas(self.screen_frame, bg="black", bd=0, highlightthickness=0)
         self.canvas.pack(expand=True, fill="both")
-        # Force 4:3 aspect ratio on screen_frame when user resizes window
-        self.screen_frame.bind("<Configure>", self._on_screen_resize)
+        self.canvas.bind("<Configure>", self._on_screen_resize)
         self._canvas_image_id = None
 
-        # Status label (below screen)
         self.status = tk.Label(container, text="connecting...", fg="#aaa", bg="#2b2b2b", font=("Segoe UI", 8))
         self.status.pack(pady=(0, 10))
+        self._transient_status = None
+        self._transient_after_id = None
 
-        # Keypad frame - natural width, centered
+        # Keypad frame - uniform 6-column grid, centered
         pad = tk.Frame(container, bg="#2b2b2b")
         pad.pack(pady=8)
+        for c in range(6):
+            pad.grid_columnconfigure(c, weight=1, uniform="key")
         for primary, shift, alpha, name, row, col, span in KEYPAD:
-            if name == "None":
-                continue  # empty cell in navigation area
             is_digit_row = row >= 6
             bg = "#e8e8e8" if is_digit_row else "#cccccc"
-            # Key frame with raised border
             key_frame = tk.Frame(pad, bg=bg, relief="raised", bd=2)
             key_frame.grid(row=row, column=col, columnspan=span, padx=1, pady=1, sticky="nsew")
-            # 2-row layout: top row has shift (left) + alpha (right), bottom row has primary (center)
-            key_frame.grid_rowconfigure(0, weight=0)  # shift/alpha row
-            key_frame.grid_rowconfigure(1, weight=1)  # primary
-            key_frame.grid_columnconfigure(0, weight=1)  # shift left
-            key_frame.grid_columnconfigure(1, weight=1)  # alpha right
-            # Shift label (tiny, yellow, top-left)
+            key_frame.grid_rowconfigure(0, weight=0)
+            key_frame.grid_rowconfigure(1, weight=1)
+            key_frame.grid_columnconfigure(0, weight=1)
+            key_frame.grid_columnconfigure(1, weight=1)
             if shift:
                 tk.Label(key_frame, text=shift, bg=bg, fg="#cc8800",
                          font=("Segoe UI", 6)).grid(row=0, column=0, sticky="nw", padx=(2, 0), pady=(1, 0))
-            # Alpha label (tiny, blue, top-right)
             if alpha:
                 tk.Label(key_frame, text=alpha, bg=bg, fg="#0066cc",
                          font=("Segoe UI", 6)).grid(row=0, column=1, sticky="ne", padx=(0, 2), pady=(1, 0))
-            # Primary label (large, black, center bottom)
             tk.Label(key_frame, text=primary, bg=bg, fg="#111",
-                     font=("Segoe UI", 10, "bold" if is_digit_row else "normal")).grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(0, 2))
-            # Make frame clickable
-            key_frame.bind("<ButtonPress-1>", lambda e, n=name: self.press(n))
-            key_frame.bind("<ButtonRelease-1>", lambda e, n=name: self.release(n))
+                     font=("Segoe UI", 10, "bold" if is_digit_row else "normal")).grid(
+                row=1, column=0, columnspan=2, sticky="nsew", pady=(0, 2)
+            )
+            key_frame.bind("<ButtonPress-1>", lambda e, n=name, w=key_frame: self.press(n, w))
+            key_frame.bind("<ButtonRelease-1>", lambda e, n=name, w=key_frame: self.release(n, w))
             for child in key_frame.winfo_children():
-                child.bind("<ButtonPress-1>", lambda e, n=name: self.press(n))
-                child.bind("<ButtonRelease-1>", lambda e, n=name: self.release(n))
+                child.bind("<ButtonPress-1>", lambda e, n=name, w=key_frame: self.press(n, w))
+                child.bind("<ButtonRelease-1>", lambda e, n=name, w=key_frame: self.release(n, w))
 
-        # Button bar - natural width, centered
         bar = tk.Frame(container, bg="#2b2b2b")
         bar.pack(pady=(8, 0))
         btn_style = {"font": ("Segoe UI", 8), "bd": 1, "padx": 8, "pady": 3}
@@ -257,147 +312,262 @@ class Viewer:
         self.usb_plugged = False
         tk.Button(bar, text="Power off", command=self.power_off, **btn_style).pack(side="left", padx=4)
 
-        self.held = set()
+        self.held = {}  # keycode -> calculator key name
+        self._mouse_held = set()  # (name, widget)
         self.root.bind("<KeyPress>", self.on_key_down)
         self.root.bind("<KeyRelease>", self.on_key_up)
+        self.root.bind("<FocusOut>", self.on_focus_out)
         self.root.protocol("WM_DELETE_WINDOW", self.power_off)
         self.photo = None
         self.shown_version = None
+        self._powering_off = False
+        self._usb_busy = False
+        self._usb_synced = False
+        self._refresh_after_id = None
+        self._shots_lock = threading.Lock()
+        self._used_shots = set()
 
-        # Let everything measure, then set window size to fit exactly
-        # Defer until window is mapped so measurements are accurate
         def set_initial_size():
-            self.root.update_idletasks()
-            keypad_w = pad.winfo_reqwidth()
-            keypad_h = pad.winfo_reqheight()
-            bar_h = bar.winfo_reqheight()
-            min_w = max(self.screen_w, keypad_w) + 24
-            min_h = self.screen_h + keypad_h + bar_h + 60
-            self.root.minsize(min_w, min_h)
-            self.root.geometry(f"{min_w}x{min_h}")
-            # Force position center screen
             self.root.update_idletasks()
             sw = self.root.winfo_screenwidth()
             sh = self.root.winfo_screenheight()
-            x = (sw - min_w) // 2
-            y = (sh - min_h) // 2
-            self.root.geometry(f"+{x}+{y}")
+            keypad_w = pad.winfo_reqwidth()
+            keypad_h = pad.winfo_reqheight()
+            bar_h = bar.winfo_reqheight()
+            min_h = self.screen_h + keypad_h + bar_h + 60
+            if self.scale > 1 and min_h > sh - 60:
+                self.scale = 1
+                self.screen_w = W
+                self.screen_h = H
+                self.screen_frame.configure(width=self.screen_w, height=self.screen_h)
+                self.shown_version = None
+                self.root.update_idletasks()
+                min_h = self.screen_h + keypad_h + bar_h + 60
+            min_w = max(self.screen_w, keypad_w) + 24
+            self.root.minsize(min_w, min_h)
+            x = max(0, (sw - min_w) // 2)
+            y = max(0, (sh - min_h) // 2)
+            self.root.geometry(f"{min_w}x{min_h}+{x}+{y}")
 
         self.root.after(1, set_initial_size)
 
     def _on_screen_resize(self, event):
-        """Maintain 4:3 aspect ratio for the screen frame and re-center image."""
-        # Only act on screen_frame resize (not canvas)
-        if event.widget != self.screen_frame:
-            return
-        # Constrain to 4:3
-        w = event.width
-        h = event.height
-        target_h = w * 3 // 4
-        target_w = h * 4 // 3
+        """Re-center the rendered image inside the canvas without fighting pack_propagate."""
+        if self._canvas_image_id is not None and event.width > 1 and event.height > 1:
+            self.canvas.coords(self._canvas_image_id, event.width // 2, event.height // 2)
 
-        if h > target_h:
-            new_h = target_h
-            new_w = w
-        elif w > target_w:
-            new_w = target_w
-            new_h = h
-        else:
-            new_w, new_h = w, h
+    def _current_conn_status(self):
+        if self._powering_off:
+            return "saving state..."
+        with self.fe.lock:
+            alive = self.fe.alive
+            connected = self.fe.connected
+        if not alive:
+            return "emulator disconnected"
+        if not connected:
+            return "connecting..."
+        return "running"
 
-        if new_w != w or new_h != h:
-            self.screen_frame.configure(width=new_w, height=new_h)
-            # Re-center image on canvas
-            if self.photo is not None and self._canvas_image_id is not None:
-                cw = self.canvas.winfo_width()
-                ch = self.canvas.winfo_height()
-                if cw > 1 and ch > 1:
-                    self.canvas.coords(self._canvas_image_id, cw // 2, ch // 2)
+    def _update_status_label(self):
+        text = self._transient_status if self._transient_status is not None else self._current_conn_status()
+        self.status.configure(text=text)
+
+    def _clear_transient_status(self):
+        self._transient_status = None
+        self._transient_after_id = None
+        self._update_status_label()
+
+    def set_status(self, msg, duration_ms=4000):
+        if self._transient_after_id is not None:
+            self.root.after_cancel(self._transient_after_id)
+            self._transient_after_id = None
+        self._transient_status = msg
+        self.status.configure(text=msg)
+        if duration_ms > 0:
+            self._transient_after_id = self.root.after(duration_ms, self._clear_transient_status)
+
+    def _ui(self, fn):
+        try:
+            if not self._powering_off:
+                self.root.after(0, fn)
+        except tk.TclError:
+            pass
 
     def press(self, name, widget=None):
         if widget is not None:
             widget.configure(relief="sunken")
+            self._mouse_held.add((name, widget))
         self.fe.key(name, True)
 
     def release(self, name, widget=None):
         if widget is not None:
             widget.configure(relief="raised")
+            self._mouse_held.discard((name, widget))
         self.fe.key(name, False)
 
     def on_key_down(self, e):
         name = PC_KEYS.get(e.keysym)
-        if name and e.keysym not in self.held:  # ignore OS auto-repeat
-            self.held.add(e.keysym)
+        if name and e.keycode not in self.held:  # ignore OS auto-repeat
+            self.held[e.keycode] = name
             self.press(name)
 
     def on_key_up(self, e):
-        name = PC_KEYS.get(e.keysym)
-        if name and e.keysym in self.held:
-            self.held.discard(e.keysym)
+        name = self.held.pop(e.keycode, None)
+        if name:
             self.release(name)
 
-    def refresh(self):
-        if self.fe.frame is not None and self.fe.version != self.shown_version:
-            ppm = b"P6 %d %d 255\n" % (W, H) + self.fe.frame
-            img = tk.PhotoImage(data=ppm, format="PPM")
-            if self.scale != 1:
-                img = img.zoom(self.scale)
-            self.photo = img
-            # Draw centered on canvas
-            self.canvas.delete("screen")
-            cw = self.canvas.winfo_width()
-            ch = self.canvas.winfo_height()
-            if cw > 1 and ch > 1:
-                self._canvas_image_id = self.canvas.create_image(cw // 2, ch // 2, image=img, anchor="center", tags="screen")
-            self.shown_version = self.fe.version
-        self.status.configure(text="running" if self.fe.alive else "emulator disconnected")
-        self.root.after(15, self.refresh)
+    def on_focus_out(self, e):
+        if e.widget is not self.root:
+            return
+        for name in list(self.held.values()):
+            self.release(name)
+        self.held.clear()
+        for name, widget in list(self._mouse_held):
+            self.release(name, widget)
+        self._mouse_held.clear()
 
-    def sync_usb(self):
-        """Read the virtual cable state (it may have been changed by connect-usb.ps1 or a resumed snapshot)."""
-        try:
-            self.usb_plugged = "True" in monitor_query(self.args.monitor, "board UsbPlugged").split("UsbPlugged", 1)[-1]
-            self.usb_btn.configure(text="Unplug USB cable" if self.usb_plugged else "Plug USB cable")
-        except OSError:
-            pass
+    def refresh(self):
+        if self._powering_off:
+            return
+        with self.fe.lock:
+            latest = self.fe.latest
+            connected = self.fe.connected
+        if connected and not self._usb_synced:
+            self._usb_synced = True
+            self._sync_usb_async()
+        if latest is not None:
+            ver, frame = latest
+            if ver != self.shown_version:
+                cw = self.canvas.winfo_width()
+                ch = self.canvas.winfo_height()
+                if cw > 1 and ch > 1:
+                    ppm = b"P6 %d %d 255\n" % (W, H) + frame
+                    img = tk.PhotoImage(data=ppm, format="PPM")
+                    if self.scale != 1:
+                        img = img.zoom(self.scale)
+                    self.photo = img
+                    self.canvas.delete("screen")
+                    self._canvas_image_id = self.canvas.create_image(
+                        cw // 2, ch // 2, image=img, anchor="center", tags="screen"
+                    )
+                    self.shown_version = ver
+        self._update_status_label()
+        self._refresh_after_id = self.root.after(15, self.refresh)
+
+    def _query_usb_plugged(self):
+        out = monitor_query(self.args.monitor, "board UsbPlugged")
+        return "True" in out.split("UsbPlugged", 1)[-1]
+
+    def _apply_usb_state(self, plugged):
+        self.usb_plugged = plugged
+        self.usb_btn.configure(text="Unplug USB cable" if plugged else "Plug USB cable")
+
+    def _sync_usb_async(self):
+        def worker():
+            try:
+                plugged = self._query_usb_plugged()
+                self._ui(lambda: self._apply_usb_state(plugged))
+            except OSError:
+                pass
+        threading.Thread(target=worker, daemon=True).start()
 
     def toggle_usb(self):
-        self.sync_usb()
-        self.usb_plugged = not self.usb_plugged
-        try:
-            monitor_command(self.args.monitor, ["board PlugUsb" if self.usb_plugged else "board UnplugUsb"], wait=0.3)
-            self.usb_btn.configure(text="Unplug USB cable" if self.usb_plugged else "Plug USB cable")
-        except OSError as e:
-            self.status.configure(text=f"USB toggle failed: {e}")
+        if self._usb_busy or self._powering_off:
+            return
+        self._usb_busy = True
+
+        def worker():
+            try:
+                plugged = self._query_usb_plugged()
+                target = not plugged
+                monitor_command(self.args.monitor, ["board PlugUsb" if target else "board UnplugUsb"])
+                self._ui(lambda: self._apply_usb_state(target))
+            except OSError as e:
+                err = str(e)
+                self._ui(lambda: self.set_status(f"USB toggle failed: {err}"))
+            finally:
+                def done():
+                    self._usb_busy = False
+                self._ui(done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _next_screenshot_path(self):
+        screens_dir = Path(__file__).parent / "screens"
+        screens_dir.mkdir(parents=True, exist_ok=True)
+        stem = time.strftime("viewer_%Y%m%d_%H%M%S")
+        with self._shots_lock:
+            out = screens_dir / f"{stem}.png"
+            n = 1
+            while out.exists() or out in self._used_shots:
+                out = screens_dir / f"{stem}-{n}.png"
+                n += 1
+            self._used_shots.add(out)
+        return out
 
     def screenshot(self):
-        out = Path(__file__).parent / "screens" / time.strftime("viewer_%Y%m%d_%H%M%S.png")
+        if self._powering_off:
+            return
+        out = self._next_screenshot_path()
+
+        def worker():
+            try:
+                monitor_command(self.args.monitor, ["lcd SaveScreenshot @" + str(out).replace("\\", "/")])
+                self._ui(lambda: self.set_status(f"saved {out.name}"))
+            except OSError as e:
+                err = str(e)
+                self._ui(lambda: self.set_status(f"screenshot failed: {err}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_power_off(self):
+        if self._refresh_after_id is not None:
+            try:
+                self.root.after_cancel(self._refresh_after_id)
+            except tk.TclError:
+                pass
+            self._refresh_after_id = None
+        self.fe.close()
         try:
-            monitor_command(self.args.monitor, ["lcd SaveScreenshot @" + str(out).replace("\\", "/")], wait=0.5)
-            self.status.configure(text=f"saved {out.name}")
-        except OSError as e:
-            self.status.configure(text=f"screenshot failed: {e}")
+            self.root.destroy()
+        except tk.TclError:
+            pass
 
     def power_off(self):
+        if self._powering_off:
+            return
+        self._powering_off = True
+        self._transient_status = None
         self.status.configure(text="saving state...")
-        self.root.update()
         snap = str(Path(self.args.snapshot)).replace("\\", "/")
-        try:
-            # Internal and external flash are written through to emu\state\*.bin by their
-            # models, so a cold boot (-Cold) still sees what the firmware programmed.
-            monitor_command(self.args.monitor, ["pause", 'host RemoveHostMachineElement "usb"',
-                                                "Save @" + snap, "quit"], wait=2.0)
-        except OSError:
-            pass
-        self.fe.alive = False
-        self.root.destroy()
+
+        def worker():
+            try:
+                # Internal and external flash are written through to emu\state\*.bin by their
+                # models, so a cold boot (-Cold) still sees what the firmware programmed.
+                monitor_command(
+                    self.args.monitor,
+                    ["pause", 'host RemoveHostMachineElement "usb"', "Save @" + snap, "quit"],
+                    timeout=30.0,
+                )
+            except OSError:
+                pass
+            finally:
+                try:
+                    self.root.after(0, self._finish_power_off)
+                except tk.TclError:
+                    self.fe.close()
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _connect_and_poll(self):
+        if not self.fe.connect():
+            self._ui(lambda: self.set_status("could not reach the emulator", duration_ms=8000))
+            return
+        self.fe.poll_frames(self.args.fps)
 
     def run(self):
-        self.root.after(1500, self.sync_usb)
-        if not self.fe.connect():
-            self.status.configure(text="could not reach the emulator")
-        else:
-            threading.Thread(target=self.fe.poll_frames, args=(self.args.fps,), daemon=True).start()
+        threading.Thread(target=self._connect_and_poll, daemon=True).start()
         self.refresh()
         if self.args.autoclose:
             self.root.after(int(self.args.autoclose * 1000), self.power_off)
@@ -417,8 +587,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-
-
-
