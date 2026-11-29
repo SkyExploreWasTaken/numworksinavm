@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   windows:
@@ -43,8 +44,35 @@ jobs:
           & .venv\Scripts\python.exe -m pip install --upgrade pip
           & .venv\Scripts\python.exe -m pip install capstone==5.0.9 keystone-engine==0.9.2
 
-      - name: Run firmware-free test suite
-        run: pwsh -NoProfile -File emu/tests/run_all_tests.ps1
+      - name: Run test suite (full firmware tests when secrets are configured)
+        env:
+          NUMWORKS_EMAIL: ${{ secrets.NUMWORKS_EMAIL }}
+          NUMWORKS_PASSWORD: ${{ secrets.NUMWORKS_PASSWORD }}
+        run: |
+          & .venv\Scripts\python.exe emu/tests/fetch_firmware.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $hasSecrets = (-not [string]::IsNullOrWhiteSpace($env:NUMWORKS_EMAIL)) -and (-not [string]::IsNullOrEmpty($env:NUMWORKS_PASSWORD))
+          if ($hasSecrets) {
+              Write-Host "NumWorks CI secrets present: fetching N0120 firmware into runner temp for full firmware tests."
+              $tmpDfu = Join-Path $env:RUNNER_TEMP 'n0120_ci.dfu'
+              $tmpState = Join-Path $env:RUNNER_TEMP 'n0120_ci_state'
+              try {
+                  & .venv\Scripts\python.exe emu/tests/fetch_firmware.py --out $tmpDfu
+                  if ($LASTEXITCODE -ne 0) { throw "fetch_firmware.py failed ($LASTEXITCODE)" }
+                  & .venv\Scripts\python.exe emu/make_state.py $tmpDfu $tmpState --force
+                  if ($LASTEXITCODE -ne 0) { throw "make_state.py failed ($LASTEXITCODE)" }
+                  pwsh -NoProfile -File emu/tests/run_all_tests.ps1 -IncludeFirmwareTests -StateDir $tmpState
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              } finally {
+                  Remove-Item -Force $tmpDfu -ErrorAction SilentlyContinue
+                  Remove-Item -Recurse -Force $tmpState -ErrorAction SilentlyContinue
+              }
+          } else {
+              Write-Host "NumWorks CI secrets not set: running firmware-free test suite."
+              pwsh -NoProfile -File emu/tests/run_all_tests.ps1
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
   ubuntu-syntax:
     runs-on: ubuntu-latest
@@ -80,3 +108,6 @@ jobs:
               py_compile.compile(p, doraise=True)
           print(f"Compiled {len(files)} Python 3 files")
           PY
+
+      - name: Run fetch_firmware mock self-test
+        run: python3 emu/tests/fetch_firmware.py --self-test

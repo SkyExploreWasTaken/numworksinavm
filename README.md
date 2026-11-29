@@ -55,7 +55,7 @@ random unique ID (the USB serial number). The first boot then does what a new ca
 - Headless/scripted runs: `run.ps1` / `run.sh`, `scenario.ps1 -Steps 'run 4','tap OK','shot home'`.
 - Live viewer (`emu/viewer.py`): uses conditional frame polling (`F <lastVer>` on the LCD front-end so pixels are only sent when the screen changes), displays Shift (yellow) and Alpha (blue) legends on the clickable keypad, and polls `board HardwareStatus` to render live hardware indicators (RGB LED with `TIM1` blink-gate + `TIM3` PWM, battery voltage, and `PC10` charging status).
 - Board hardware models cover battery voltage (`ADC1` ch 9 / `BatteryMillivolts`), charger status (`PC10` / `IsCharging`), backlight pulse dimming (`PD3` / `BacklightLevel`), and RGB LED PWM readout (`TIM1` blink-gate + `TIM3` PWM via `LedRgb` and `HardwareStatus`).
-- Automated tests: `emu/tests/run_all_tests.ps1` (Windows) and `emu/tests/run_all_tests.sh` (Linux/macOS) run the emulator test suite locally and in GitHub Actions CI.
+- Automated tests: `emu/tests/run_all_tests.ps1` (Windows) and `emu/tests/run_all_tests.sh` (Linux/macOS) run the emulator test suite locally and in GitHub Actions CI. Setting `NUMWORKS_EMAIL` and `NUMWORKS_PASSWORD` repository secrets enables the Windows CI job to fetch the `.dfu` ephemerally and run `-IncludeFirmwareTests`.
 
 ## USB to Windows (optional)
 
