@@ -217,14 +217,15 @@ try {
         # The watcher writes its own PID (the venv's python.exe is a launcher with another PID).
         Remove-Item $pidFile -ErrorAction SilentlyContinue
         $watcherLog = Join-Path $logs 'usb_reattach_watcher.log'
-        $null = Start-Process -FilePath $py -ArgumentList @(
+        $watcherArgs = @(
             (Join-Path $emu 'usb_reattach_watcher.py'),
             '--port', "$UsbIpPort",
             '--monitor', "$MonitorPort",
             '--usbip', $usbip,
             '--log', $watcherLog,
             '--pidfile', $pidFile
-        ) -WindowStyle Hidden -PassThru
+        ) | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }
+        $null = Start-Process -FilePath $py -ArgumentList $watcherArgs -WindowStyle Hidden -PassThru
         for ($i = 0; $i -lt 40 -and -not (Test-Path $pidFile); $i++) { Start-Sleep -Milliseconds 250 }
         $newPidRaw = if (Test-Path $pidFile) { (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1) } else { $null }
         $newPid = 0

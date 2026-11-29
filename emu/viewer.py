@@ -16,12 +16,14 @@ PC keyboard bindings:
 import argparse
 import re
 import socket
+import sys
 import threading
 import time
 import tkinter as tk
 from pathlib import Path
 
 W, H = 320, 240
+UI_FONT = "Segoe UI" if sys.platform == "win32" else "TkDefaultFont"
 
 # (primary, shift, alpha, key name, row, column, column span) on the N0120 face.
 # shift = yellow (2nd/Shift), alpha = blue (Alpha mode)
@@ -268,8 +270,19 @@ class Viewer:
         self.canvas.bind("<Configure>", self._on_screen_resize)
         self._canvas_image_id = None
 
-        self.status = tk.Label(container, text="connecting...", fg="#aaa", bg="#2b2b2b", font=("Segoe UI", 8))
-        self.status.pack(pady=(0, 10))
+        status_row = tk.Frame(container, bg="#2b2b2b")
+        status_row.pack(pady=(0, 10), fill="x")
+        self.status = tk.Label(status_row, text="connecting...", fg="#aaa", bg="#2b2b2b", font=(UI_FONT, 8))
+        self.status.pack(side="left")
+
+        hw_strip = tk.Frame(status_row, bg="#2b2b2b")
+        hw_strip.pack(side="right")
+        self.led_canvas = tk.Canvas(hw_strip, width=12, height=12, bg="#2b2b2b", bd=0, highlightthickness=0)
+        self.led_canvas.pack(side="left", padx=(0, 5))
+        self._led_oval = self.led_canvas.create_oval(1, 1, 11, 11, fill="#333333", outline="#555555")
+        self.hw_label = tk.Label(hw_strip, text="", fg="#aaa", bg="#2b2b2b", font=(UI_FONT, 8))
+        self.hw_label.pack(side="left")
+
         self._transient_status = None
         self._transient_after_id = None
 
@@ -289,12 +302,12 @@ class Viewer:
             key_frame.grid_columnconfigure(1, weight=1)
             if shift:
                 tk.Label(key_frame, text=shift, bg=bg, fg="#cc8800",
-                         font=("Segoe UI", 6)).grid(row=0, column=0, sticky="nw", padx=(2, 0), pady=(1, 0))
+                         font=(UI_FONT, 6)).grid(row=0, column=0, sticky="nw", padx=(2, 0), pady=(1, 0))
             if alpha:
                 tk.Label(key_frame, text=alpha, bg=bg, fg="#0066cc",
-                         font=("Segoe UI", 6)).grid(row=0, column=1, sticky="ne", padx=(0, 2), pady=(1, 0))
+                         font=(UI_FONT, 6)).grid(row=0, column=1, sticky="ne", padx=(0, 2), pady=(1, 0))
             tk.Label(key_frame, text=primary, bg=bg, fg="#111",
-                     font=("Segoe UI", 10, "bold" if is_digit_row else "normal")).grid(
+                     font=(UI_FONT, 10, "bold" if is_digit_row else "normal")).grid(
                 row=1, column=0, columnspan=2, sticky="nsew", pady=(0, 2)
             )
             key_frame.bind("<ButtonPress-1>", lambda e, n=name, w=key_frame: self.press(n, w))
@@ -305,7 +318,7 @@ class Viewer:
 
         bar = tk.Frame(container, bg="#2b2b2b")
         bar.pack(pady=(8, 0))
-        btn_style = {"font": ("Segoe UI", 8), "bd": 1, "padx": 8, "pady": 3}
+        btn_style = {"font": (UI_FONT, 8), "bd": 1, "padx": 8, "pady": 3}
         tk.Button(bar, text="Screenshot", command=self.screenshot, **btn_style).pack(side="left", padx=4)
         self.usb_btn = tk.Button(bar, text="Plug USB cable", command=self.toggle_usb, **btn_style)
         self.usb_btn.pack(side="left", padx=4)
@@ -321,6 +334,7 @@ class Viewer:
         self.photo = None
         self.shown_version = None
         self._powering_off = False
+        self._stop_hw_poll = threading.Event()
         self._usb_busy = False
         self._usb_synced = False
         self._refresh_after_id = None
@@ -462,6 +476,66 @@ class Viewer:
         self.usb_plugged = plugged
         self.usb_btn.configure(text="Unplug USB cable" if plugged else "Plug USB cable")
 
+    def _parse_hardware_status(self, out):
+        body = out.split("HardwareStatus", 1)[-1]
+        led_m = re.search(
+            r"\bled=(off|#[0-9A-Fa-f]{6}|\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\))",
+            body,
+            re.IGNORECASE,
+        )
+        bat_m = re.search(r"\bbat=(\d+)", body)
+        chg_m = re.search(r"\bchg=(\S+)", body)
+        if led_m is None and bat_m is None:
+            return None
+
+        led_color = None
+        if led_m is not None:
+            raw_led = led_m.group(1)
+            if raw_led.lower() == "off":
+                led_color = "#333333"
+            elif raw_led.startswith("#"):
+                led_color = raw_led
+            else:
+                rgb = [max(0, min(255, int(x))) for x in re.findall(r"\d+", raw_led)]
+                if len(rgb) == 3:
+                    led_color = f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
+
+        hw_text = None
+        if bat_m is not None:
+            mv = int(bat_m.group(1))
+            chg = bool(chg_m and chg_m.group(1).lower() in ("1", "true"))
+            hw_text = f"{mv / 1000.0:.2f}V" + (" ⚡" if chg else "")
+
+        return led_color, hw_text
+
+    def _apply_hw_status(self, led_color, hw_text):
+        if led_color is not None:
+            self.led_canvas.itemconfigure(self._led_oval, fill=led_color)
+        if hw_text is not None:
+            self.hw_label.configure(text=hw_text)
+
+    def _hw_poll_loop(self):
+        while not self._stop_hw_poll.wait(1.5):
+            if self._powering_off:
+                break
+            with self.fe.lock:
+                alive = self.fe.alive
+                connected = self.fe.connected
+            if not alive:
+                break
+            if not connected:
+                continue
+            try:
+                out = monitor_query(self.args.monitor, "board HardwareStatus", timeout=2.0)
+            except OSError:
+                continue
+            if self._powering_off or self._stop_hw_poll.is_set():
+                break
+            parsed = self._parse_hardware_status(out)
+            if parsed is not None:
+                led_color, hw_text = parsed
+                self._ui(lambda c=led_color, t=hw_text: self._apply_hw_status(c, t))
+
     def _sync_usb_async(self):
         def worker():
             try:
@@ -537,9 +611,10 @@ class Viewer:
         if self._powering_off:
             return
         self._powering_off = True
+        self._stop_hw_poll.set()
         self._transient_status = None
         self.status.configure(text="saving state...")
-        snap = str(Path(self.args.snapshot)).replace("\\", "/")
+        snap = str(Path(self.args.snapshot).resolve()).replace("\\", "/")
 
         def worker():
             try:
@@ -568,6 +643,7 @@ class Viewer:
 
     def run(self):
         threading.Thread(target=self._connect_and_poll, daemon=True).start()
+        threading.Thread(target=self._hw_poll_loop, daemon=True).start()
         self.refresh()
         if self.args.autoclose:
             self.root.after(int(self.args.autoclose * 1000), self.power_off)

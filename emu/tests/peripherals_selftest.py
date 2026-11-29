@@ -24,10 +24,17 @@ _HEX_RE = re.compile(r"0x[0-9A-Fa-f]+")
 
 
 def default_renode():
+    exe_name = "renode.exe" if sys.platform == "win32" else "renode"
     env_dir = os.environ.get("RENODE_DIR")
     if env_dir:
-        return pathlib.Path(env_dir) / "renode.exe"
-    return ROOT / "tools/renode/renode_1.17.1-portable/renode.exe"
+        return pathlib.Path(env_dir) / exe_name
+    portable = ROOT / "tools/renode/renode_1.17.1-portable" / exe_name
+    if portable.exists():
+        return portable
+    which = shutil.which("renode") or shutil.which("renode.exe")
+    if which:
+        return pathlib.Path(which)
+    return portable
 
 
 def recv_exact(sock, n):
@@ -278,6 +285,46 @@ def test_octospi(mon):
     polled_sr1 = mon.read_u8(base + DR)
     check((polled_sr1 & 0x01) == 0, f"Polled SR1=0x{polled_sr1:02X}, expected WIP==0")
 
+    # 5. Multi-sector write/verify/erase near the end of the 8 MB chip (0x7F0000, 0x7F1000)
+    def program_u32(addr, val):
+        cmd_nodata(0x06)
+        mon.write_u32(base + FCR, 0x1B)
+        mon.write_u32(base + CR, 0x00000000)
+        mon.write_u32(base + DLR, 3)
+        mon.write_u32(base + CCR, 0x01000101)
+        mon.write_u32(base + IR, 0x02)
+        mon.write_u32(base + AR, addr)
+        mon.write_u32(base + DR, val)
+        mon.cmd('emulation RunFor "0.001"')
+
+    def erase_sector(opcode, addr, run_s):
+        cmd_nodata(0x06)
+        mon.write_u32(base + FCR, 0x1B)
+        mon.write_u32(base + CR, 0x00000000)
+        mon.write_u32(base + CCR, 0x00000101)
+        mon.write_u32(base + IR, opcode)
+        mon.write_u32(base + AR, addr)
+        mon.cmd(f'emulation RunFor "{run_s}"')
+
+    program_u32(0x7F0000, 0xCAFEBABE)
+    program_u32(0x7F1000, 0xDEADBEEF)
+    check(mon.read_u32(ext_base + 0x7F0000) == 0xCAFEBABE, "extFlash 0x7F0000 program mismatch")
+    check(mon.read_u32(ext_base + 0x7F1000) == 0xDEADBEEF, "extFlash 0x7F1000 program mismatch")
+
+    # 4K erase at 0x7F0000 must erase 0x7F0000 without touching 0x7F1000
+    erase_sector(0x20, 0x7F0000, "0.05")
+    check(mon.read_u32(ext_base + 0x7F0000) == 0xFFFFFFFF, "4K erase at 0x7F0000 did not restore 0xFFFFFFFF")
+    check(mon.read_u32(ext_base + 0x7F1000) == 0xDEADBEEF, "4K erase at 0x7F0000 clobbered 0x7F1000")
+
+    # Re-program 0x7F0000, then 64K block erase (0xD8) at 0x7F0000 must erase both sectors
+    program_u32(0x7F0000, 0x12345678)
+    check(mon.read_u32(ext_base + 0x7F0000) == 0x12345678, "extFlash 0x7F0000 re-program mismatch")
+    erase_sector(0xD8, 0x7F0000, "0.16")
+    check(mon.read_u32(ext_base + 0x7F0000) == 0xFFFFFFFF, "64K erase at 0x7F0000 did not erase 0x7F0000")
+    check(mon.read_u32(ext_base + 0x7F1000) == 0xFFFFFFFF, "64K erase at 0x7F0000 did not erase 0x7F1000")
+    sr1_end = read_reg_u8(0x05)
+    check((sr1_end & 0x01) == 0, f"64K erase WIP still set: SR1=0x{sr1_end:02X}")
+
 
 def test_keyboard_and_adc3(mon):
     gpio_a = 0x58020000
@@ -419,6 +466,14 @@ def test_board_and_adc1(mon):
     check(chg_in == "true", f"PlugUsb: expected IsCharging=True, got {chg_in!r}")
     check(pc10_in == 0, f"PlugUsb: expected PC10=0 (active low), got {pc10_in}")
 
+    hs_plugged = mon.cmd("board HardwareStatus")
+    for key in ("led=", "bat=", "chg=", "usb=", "bl="):
+        check(key in hs_plugged, f"HardwareStatus missing {key!r}: {hs_plugged!r}")
+    check(re.search(r"\busb=(1|true)\b", hs_plugged, re.I) is not None,
+          f"HardwareStatus after PlugUsb expected usb=1: {hs_plugged!r}")
+    check(re.search(r"\bchg=(1|true)\b", hs_plugged, re.I) is not None,
+          f"HardwareStatus after PlugUsb expected chg=1: {hs_plugged!r}")
+
     # N0120_Board.Reset() preserves PA9 / UsbPlugged state
     mon.cmd("board Reset")
     pa9_after_rst = (mon.read_u32(gpio_a_idr) >> 9) & 1
@@ -435,11 +490,17 @@ def test_board_and_adc1(mon):
     check(chg_out == "false", f"UnplugUsb: expected IsCharging=False, got {chg_out!r}")
     check(pc10_out == 1, f"UnplugUsb: expected PC10=1, got {pc10_out}")
 
+    hs_unplugged = mon.cmd("board HardwareStatus")
+    check(re.search(r"\busb=(0|false)\b", hs_unplugged, re.I) is not None,
+          f"HardwareStatus after UnplugUsb expected usb=0: {hs_unplugged!r}")
+    check(re.search(r"\bchg=(0|false)\b", hs_unplugged, re.I) is not None,
+          f"HardwareStatus after UnplugUsb expected chg=0: {hs_unplugged!r}")
+
     mon.cmd("board Reset")
     pa9_unplugged_rst = (mon.read_u32(gpio_a_idr) >> 9) & 1
     check(pa9_unplugged_rst == 0, f"Reset while unplugged: expected PA9=0, got {pa9_unplugged_rst}")
 
-    # BatteryMillivolts updates ADC1 ch 9 reading (16-bit, PCSEL + LDORDY)
+    # BatteryMillivolts updates ADC1 ch 9 reading (16-bit, PCSEL + LDORDY) and HardwareStatus
     mon.write_u32(adc1 + ADC_CR, 0x10000001)  # ADVREGEN=1, DEEPPWD=0, ADEN=1
     isr1 = mon.read_u32(adc1 + ADC_ISR)
     check((isr1 & 0x1001) == 0x1001, f"ADC1 ISR=0x{isr1:X}, expected LDORDY (0x1000) and ADRDY (0x01)")
@@ -452,6 +513,40 @@ def test_board_and_adc1(mon):
         got = mon.read_u16(adc1 + ADC_DR)
         expected = (mv * 65535) // 5000
         check(got == expected, f"BatteryMillivolts {mv}: ADC1 ch9 got {got}, expected {expected}")
+        hs_bat = mon.cmd("board HardwareStatus")
+        check(re.search(rf"\bbat={mv}\b", hs_bat) is not None,
+              f"HardwareStatus after BatteryMillivolts {mv} missing bat={mv}: {hs_bat!r}")
+
+    # TIM3 solid RGB LED readback + TIM1 TRGO blink-gate
+    tim3, tim1 = 0x40000400, 0x40010000
+    TIM_CR1, TIM_SMCR, TIM_CNT, TIM_ARR = 0x00, 0x08, 0x24, 0x2C
+    TIM_CCR1, TIM_CCR2, TIM_CCR3 = 0x34, 0x38, 0x3C
+
+    mon.write_u32(tim3 + TIM_SMCR, 0)
+    mon.write_u32(tim3 + TIM_ARR, 254)
+    mon.write_u32(tim3 + TIM_CCR1, 0)    # R = 255
+    mon.write_u32(tim3 + TIM_CCR2, 127)  # G = 128
+    mon.write_u32(tim3 + TIM_CCR3, 255)  # B = 0
+    mon.write_u32(tim3 + TIM_CR1, 1)     # CEN = 1
+    rgb_solid = mon.cmd("board LedRgb").strip()
+    check(rgb_solid == "(255, 128, 0)", f"TIM3 solid LedRgb: got {rgb_solid!r}, expected '(255, 128, 0)'")
+    hs_led = mon.cmd("board HardwareStatus")
+    led_m = re.search(r"\bled=([^\s]+)", hs_led)
+    check(led_m is not None and led_m.group(1).lower() != "off",
+          f"HardwareStatus expected lit LED, got {hs_led!r}")
+
+    # Enable TIM1 TRGO blink-gate (TIM3.SMCR SMS=5, TIM1.CR1.CEN=1, CCR1=10, CNT=15 -> off)
+    mon.write_u32(tim1 + TIM_CR1, 1)
+    mon.write_u32(tim1 + TIM_CCR1, 10)
+    mon.write_u32(tim1 + TIM_CNT, 15)
+    mon.write_u32(tim3 + TIM_SMCR, 5)
+    rgb_gated = mon.cmd("board LedRgb").strip()
+    check(rgb_gated == "off", f"TIM1 TRGO blink-gate LedRgb: got {rgb_gated!r}, expected 'off'")
+
+    # Clean up timer state
+    mon.write_u32(tim3 + TIM_CR1, 0)
+    mon.write_u32(tim3 + TIM_SMCR, 0)
+    mon.write_u32(tim1 + TIM_CR1, 0)
 
 
 def main():

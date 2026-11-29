@@ -5,7 +5,7 @@ on:
   pull_request:
 
 jobs:
-  test:
+  windows:
     runs-on: windows-latest
     defaults:
       run:
@@ -45,3 +45,38 @@ jobs:
 
       - name: Run firmware-free test suite
         run: pwsh -NoProfile -File emu/tests/run_all_tests.ps1
+
+  ubuntu-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check bash syntax on shell scripts
+        run: |
+          bash -n setup.sh
+          while IFS= read -r -d '' f; do
+            echo "Checking $f"
+            bash -n "$f"
+          done < <(find emu -type f -name '*.sh' -print0)
+
+      - name: Compile Python 3 scripts
+        run: |
+          python3 - <<'PY'
+          import glob, os, py_compile
+          ironpy = {"hw_dump.py", "perf_dump.py", "state_dump.py"}
+          files = []
+          for p in sorted(glob.glob("emu/*.py")):
+              if os.path.basename(p) not in ironpy:
+                  files.append(p)
+          files.extend(sorted(glob.glob("emu/tests/*.py")))
+          files.extend(sorted(glob.glob("tools/scripts/*.py")))
+          for p in files:
+              py_compile.compile(p, doraise=True)
+          print(f"Compiled {len(files)} Python 3 files")
+          PY

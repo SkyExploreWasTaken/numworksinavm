@@ -89,20 +89,34 @@ def main():
                 time.sleep(3)
                 t0 = time.time()
                 mon(a.mon, ["sysbus WriteDoubleWord 0xE000ED0C 0x05FA0004"], 0.2)
-                # What Windows/dfu-util see, once per second for 20 s after the reset.
+                # Sample present() every 0.25 s for the first 5 s (without running dfu-util -l
+                # on every tick) so sub-second re-attaches are caught and timed accurately.
                 saw_drop = False
                 saw_back = False
+                saw_alt0_after_5s = False
                 while time.time() - t0 < 20:
+                    tick_start = time.time()
+                    elapsed = tick_start - t0
                     pnp = present()
-                    o = subprocess.run([DFU, "-l"], capture_output=True, text=True, timeout=30).stdout
-                    alt0 = re.search(r'alt=0, name="([^"]*)"', o)
-                    if not pnp or not alt0:
+                    alt0 = None
+                    if not pnp:
                         saw_drop = True
-                    elif saw_drop and pnp and alt0:
-                        saw_back = True
-                    print(f"  +{time.time() - t0:4.1f} s  pnp={pnp}  dfu alt0={alt0.group(1) if alt0 else None}")
-                    time.sleep(0.5)
-                reset_reattached.append(saw_back)
+                    elif saw_drop or elapsed >= 5.0:
+                        o = subprocess.run([DFU, "-l"], capture_output=True, text=True, timeout=30).stdout
+                        alt0 = re.search(r'alt=0, name="([^"]*)"', o)
+                        if not alt0:
+                            saw_drop = True
+                        elif saw_drop:
+                            saw_back = True
+                        elif elapsed >= 5.0 and alt0.group(1):
+                            saw_alt0_after_5s = True
+                    alt0_str = alt0.group(1) if alt0 else ("(skipped)" if elapsed < 5.0 and not saw_drop else None)
+                    print(f"  +{time.time() - t0:4.2f} s  pnp={pnp}  dfu alt0={alt0_str}")
+                    if saw_back or saw_alt0_after_5s:
+                        break
+                    interval = 0.25 if elapsed < 5.0 else 0.5
+                    time.sleep(max(0.0, interval - (time.time() - tick_start)))
+                reset_reattached.append(saw_back or saw_alt0_after_5s)
             log = (work / "renode.log").read_text(errors="replace")
             left_count = 0
             ready_count = 0

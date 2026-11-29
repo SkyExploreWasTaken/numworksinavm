@@ -71,9 +71,6 @@ sdramBank2: Memory.MappedMemory @ sysbus 0xD0000000
 sdramBank1: Memory.MappedMemory @ sysbus 0xC0000000
     size: 0x10000000
 
-externalFlash: Memory.MappedMemory @ sysbus 0x80000000
-    size: 0x10000000
-
 flashBank1: Memory.MappedMemory @ sysbus 0x08000000
     size: 0x100000
 
@@ -484,9 +481,6 @@ system_flash_ro: Memory.MappedMemory @ sysbus 0x1FF00000
         // This is readonly FLASH_SIZE field which is located inside system flash
         WriteWord 0x1E880 0x800
 
-flashBank2: Memory.MappedMemory @ sysbus 0x08100000
-    size: 0x100000
-
 itcm: Memory.MappedMemory @ sysbus 0x00000000
     size: 0x10000
 
@@ -703,9 +697,6 @@ else:
     self.WarningLog("Unhandled access to offset 0x{0:X}", request.Offset)
 '''
 
-usb2: USB.DesignWare_USB_OTG @ sysbus 0x40080000
-    IRQ -> nvic@101
-
 sysbus:
     init:
         Tag <0x58027000, 0x580273FF> "RAMECC3"
@@ -725,8 +716,6 @@ sysbus:
         Tag <0x48022400, 0x480227FF> "SDMMC2"
         Tag <0x48021400, 0x480217FF> "HASH"
         Tag <0x48020000, 0x480203FF> "DCMI"
-        Tag <0x40080000, 0x400BFFFF> "USB2_OTG_FS"
-        Tag <0x40040000, 0x4007FFFF> "USB1_OTG_HS"
         Tag <0x40017400, 0x400177FF> "HRTIM"
         Tag <0x40017000, 0x400173FF> "DFSDM1"
         Tag <0x40016000, 0x400163FF> "SAI3"

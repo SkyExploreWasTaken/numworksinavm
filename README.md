@@ -19,18 +19,29 @@ The repository contains only the emulator: hardware models, scripts and document
 
 ## Requirements
 
-- Windows 10/11 x64, PowerShell 7 (`pwsh`), Python 3.12 from python.org (with Tcl/Tk).
-- Renode 1.17.1 portable (downloaded and checked by `setup.ps1`; ~117 MB).
-- dfu-util 0.11 (downloaded and checked by `setup.ps1`; ~1.9 MB).
-- Optional, only to attach the VM to Windows as a USB device: [usbip-win2](https://github.com/vadimgrn/usbip-win2)
-  (installs a signed kernel driver, admin rights).
+- **Windows**: Windows 10/11 x64, PowerShell 7 (`pwsh`), Python 3.12 from python.org (with Tcl/Tk).
+  - Renode 1.17.1 portable (downloaded and checked by `setup.ps1`; ~117 MB).
+  - dfu-util 0.11 (downloaded and checked by `setup.ps1`; ~1.9 MB).
+  - Optional, only to attach the VM to Windows as a USB device: [usbip-win2](https://github.com/vadimgrn/usbip-win2)
+    (installs a signed kernel driver, admin rights).
+- **Linux / macOS**: `bash`, Python 3.12+ with `tkinter` (`python3-tk` / `python-tk`), Renode 1.17.1 portable (downloaded by `setup.sh` on Linux, or via `RENODE_DIR` / `PATH` on macOS), and a C# compiler (`csc`, `mcs`, or `dotnet`).
 
 ## Quick start (from just a .dfu)
+
+Windows (PowerShell 7):
 
 ```powershell
 .\setup.ps1 -Dfu C:\path\to\firmware.dfu   # Renode, dfu-util, venv, build models, build emu\state from .dfu
 cd emu
 .\start.ps1                                  # window with the screen and a clickable keypad
+```
+
+Linux / macOS (`bash`):
+
+```bash
+./setup.sh --dfu /path/to/firmware.dfu       # Renode, venv, build models, build emu/state from .dfu
+cd emu
+./start.sh                                   # window with the screen and a clickable keypad
 ```
 
 `emu\make_state.py <firmware.dfu> <folder>` builds a calculator state from the .dfu alone:
@@ -41,10 +52,10 @@ random unique ID (the USB serial number). The first boot then does what a new ca
 - "Power off" in the window saves the machine (RAM included) to `emu\state\snapshot.save`; the
   next `start.ps1` resumes from it. `start.ps1 -Cold` is the reset button.
 - Several states can coexist: `start.ps1 -StateDir <folder>`.
-- Headless/scripted runs: `run.ps1`, `scenario.ps1 -Steps 'run 4','tap OK','shot home'`.
-- Live viewer (`emu\viewer.py`): uses conditional frame polling (`F <lastVer>` on the LCD front-end so pixels are only sent when the screen changes) and shows Shift (yellow) and Alpha (blue) legends on the clickable keypad.
-- Board hardware models also cover battery voltage (`ADC1` ch 9 / `BatteryMillivolts`), charger status (`PC10` / `IsCharging`), backlight pulse dimming (`PD3` / `BacklightLevel`), and RGB LED PWM readout (`TIM3` / `LedRgb`).
-- Automated tests: `emu\tests\run_all_tests.ps1` runs the emulator test suite locally and in GitHub Actions CI.
+- Headless/scripted runs: `run.ps1` / `run.sh`, `scenario.ps1 -Steps 'run 4','tap OK','shot home'`.
+- Live viewer (`emu/viewer.py`): uses conditional frame polling (`F <lastVer>` on the LCD front-end so pixels are only sent when the screen changes), displays Shift (yellow) and Alpha (blue) legends on the clickable keypad, and polls `board HardwareStatus` to render live hardware indicators (RGB LED with `TIM1` blink-gate + `TIM3` PWM, battery voltage, and `PC10` charging status).
+- Board hardware models cover battery voltage (`ADC1` ch 9 / `BatteryMillivolts`), charger status (`PC10` / `IsCharging`), backlight pulse dimming (`PD3` / `BacklightLevel`), and RGB LED PWM readout (`TIM1` blink-gate + `TIM3` PWM via `LedRgb` and `HardwareStatus`).
+- Automated tests: `emu/tests/run_all_tests.ps1` (Windows) and `emu/tests/run_all_tests.sh` (Linux/macOS) run the emulator test suite locally and in GitHub Actions CI.
 
 ## USB to Windows (optional)
 

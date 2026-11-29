@@ -215,18 +215,57 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             }
         }
 
-        // ---- RGB LED (TIM3 PWM mode 2) -----------------------------------------------------
+        // ---- RGB LED (TIM3 PWM mode 2, optional TIM1 TRGO blink gate) ------------------------
         public string LedRgb()
         {
+            return TryReadLedRgb(out int r, out int g, out int b)
+                ? string.Format("({0}, {1}, {2})", r, g, b)
+                : "off";
+        }
+
+        public string HardwareStatus()
+        {
+            string led = TryReadLedRgb(out int r, out int g, out int b)
+                ? string.Format("{0},{1},{2}", r, g, b)
+                : "off";
+            return string.Format("led={0} bat={1} chg={2} usb={3} bl={4}",
+                led,
+                BatteryMillivolts,
+                IsCharging ? 1 : 0,
+                UsbPlugged ? 1 : 0,
+                BacklightLevel);
+        }
+
+        private bool TryReadLedRgb(out int r, out int g, out int b)
+        {
+            r = 0;
+            g = 0;
+            b = 0;
             var bus = machine.SystemBus;
             uint cr1 = bus.ReadDoubleWord(Tim3Base + 0x00);
-            if((cr1 & 1u) == 0) { return "off"; }
+            if((cr1 & 1u) == 0) { return false; }
+
+            uint smcr = bus.ReadDoubleWord(Tim3Base + 0x08);
+            if((smcr & 7u) != 0 || (smcr & (1u << 16)) != 0)
+            {
+                uint tim1Cr1 = bus.ReadDoubleWord(Tim1Base + 0x00);
+                if((tim1Cr1 & 1u) != 0)
+                {
+                    uint tim1Cnt = bus.ReadDoubleWord(Tim1Base + 0x24);
+                    uint tim1Ccr1 = bus.ReadDoubleWord(Tim1Base + 0x34);
+                    if(tim1Ccr1 > 0 && tim1Cnt >= tim1Ccr1)
+                    {
+                        return false;
+                    }
+                }
+            }
+
             uint arr = bus.ReadDoubleWord(Tim3Base + 0x2C);
             long period = (long)arr + 1;
-            int r = PwmTo255(bus.ReadDoubleWord(Tim3Base + 0x34), period);
-            int g = PwmTo255(bus.ReadDoubleWord(Tim3Base + 0x38), period);
-            int b = PwmTo255(bus.ReadDoubleWord(Tim3Base + 0x3C), period);
-            return string.Format("({0}, {1}, {2})", r, g, b);
+            r = PwmTo255(bus.ReadDoubleWord(Tim3Base + 0x34), period);
+            g = PwmTo255(bus.ReadDoubleWord(Tim3Base + 0x38), period);
+            b = PwmTo255(bus.ReadDoubleWord(Tim3Base + 0x3C), period);
+            return true;
         }
 
         private static int PwmTo255(uint ccr, long period)
@@ -268,6 +307,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
 
         private const ulong UniqueIdAddress = 0x1FF1E800;
         private const ulong Tim3Base = 0x40000400;
+        private const ulong Tim1Base = 0x40010000;
         private const int BatteryAdcChannel = 9;
 
         private readonly IMachine machine;

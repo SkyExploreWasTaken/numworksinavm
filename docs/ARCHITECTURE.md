@@ -259,9 +259,10 @@ Fidelity impact of the speed settings (defaults in `boot.resc`, `start.ps1`, `co
 | `peripherals\STM32H7_LPTIM.cs` | Low-power timer model |
 | `peripherals\N0120_ST7789V.cs` | LCD controller model |
 | `peripherals\N0120_KeyboardAdc.cs` | Keyboard matrix, H72x/H73x ADC3, CPU-clock helper |
-| `start.ps1`, `viewer.py` | Interactive session: Renode + live window, power off/resume |
-| `run.ps1`, `scenario.ps1` | Headless runners (`scenario.ps1 -Resume <snapshot>`, step `save <name>`) |
-| `build_peripherals.ps1` | Compiles `peripherals\*.cs` to a stable DLL (needed for snapshots) |
+| `start.ps1`, `start.sh`, `viewer.py` | Interactive session: Renode + live window, power off/resume |
+| `run.ps1`, `run.sh`, `scenario.ps1` | Headless runners (`scenario.ps1 -Resume <snapshot>`, step `save <name>`) |
+| `build_peripherals.ps1`, `build_peripherals.sh` | Compiles `peripherals\*.cs` to a stable DLL (needed for snapshots) |
+| `tests\run_all_tests.ps1`, `tests\run_all_tests.sh` | Cross-platform test suite runner (build, `py_compile`, self-tests, optional firmware tests) |
 | `frontend_probe.py` | Headless client for a running session (frames, keys, monitor commands) |
 | `peripherals\N0120_OctoSpiFlash.cs` | OCTOSPI1 + NOR flash chip, persistent |
 | `peripherals\N0120_FlashController.cs` | Internal flash controller (program/erase/option bytes), persistent |
@@ -342,8 +343,8 @@ Symptom: the bootloader's slot check (`0x08007F04`: SHA-512 + Ed25519 in softwar
     - **Charging**: `PC10` (active low, `isCharging = !PC10`) is driven by `board.IsCharging` (defaults to `UsbPlugged`, overridable via `SetCharging`/`ClearChargingOverride`) and merged into `GPIOC.IDR` reads by `MergePortCIdr`.
     - **VBUS**: `PA9` (`board PlugUsb` / `UnplugUsb`).
     - **Backlight**: `board.OnPortDWrite` hooks `gpioPortD` writes to `PD3` (pulse dimming: short low pulses `< 2000` us step `BacklightLevel` down mod 16; long low `>= 5000` us turns off to level 0; waking from a long low `>= 2000` us restores level 15) and updates `lcd.BacklightLevel`.
-    - **RGB LED**: `board.LedRgb()` reads `TIM3` (`0x40000400`) PWM mode 2 (`CR1`, `ARR`, `CCR1`–`CCR3`) and returns `"off"` or `"(r, g, b)"`.
-  - **Remaining gaps**: `TIM1` (`OC1REF` as `TRGO`) gating of `TIM3` for LED blinking is not modelled in `LedRgb()`, and `viewer.py` does not yet render live backlight dimming or an RGB LED indicator.
+    - **RGB LED & HardwareStatus**: `board.LedRgb()` reads `TIM3` (`0x40000400`) PWM mode 2 (`CR1`, `ARR`, `CCR1`–`CCR3`) gated by `TIM1` (`OC1REF` blink-gate) and returns `"off"` or `"(r, g, b)"`; `board.HardwareStatus()` exposes the combined RGB LED, battery voltage (`BatteryMillivolts`), `PC10` charging (`IsCharging`), and backlight state for `viewer.py` hardware indicators.
+  - **Remaining gaps**: `viewer.py` does not yet render live backlight dimming on the LCD canvas itself.
   - `hw_dump.py` (run with `include @emu/hw_dump.py` in the monitor) prints the GPIO, clock-enable, timer and ADC configuration; `adc3 Stats` counts conversions per channel.
 - Differential testing against the real calculator (same inputs, compare screens/USB answers) is not set up.
 - Only EP0 (DFU/WebUSB control) has been exercised over USB.
@@ -355,8 +356,9 @@ Symptom: the bootloader's slot check (`0x08007F04`: SHA-512 + Ed25519 in softwar
 - **LPTIM lazy ISR** (`peripherals\STM32H7_LPTIM.cs`): evaluates `ISR` and counter state lazily (`SyncLazyState`/`RebaseLazyState` on `ISR`/`ICR`/`PRESC` accesses) instead of firing periodic timer ticks when interrupts are disabled.
 - **Internal flash & OCTOSPI fixes** (`peripherals\N0120_FlashController.cs`, `peripherals\N0120_OctoSpiFlash.cs`): `EnsureHookSynced()` and bounds-checked dirty flash-word tracking in `FlashController`; `IDisposable` backing-file cleanup, 8/16-bit register access support, abort/reset state cleanup, and `DLR` IRQ updates in `OctoSpiFlash`.
 - **USB OTG thread-safety + EP0 STALL** (`peripherals\usb\N0120_DesignWare_USB_OTG*.cs`): added `pendingHostLock` and `fifoLock` synchronization between the USB/IP host thread and CPU thread, clean endpoint and setup-wrapper resets, a `MaxPendingOutPackets` (256) queue cap, immediate `SNAK` `inNakEffectiveFlag` handling, and `STALL` handshake state/events (`IsStalled`, `ClearStall`, `Stalled`) so stalled control transfers abort cleanly instead of hanging.
-- **Battery, charging, backlight, and LED models** (`peripherals\N0120_Board.cs`, `n0120.repl`, `peripherals\N0120_ST7789V.cs`, `boot.resc`): added `STM32H7_ADC1` ch 9 battery voltage, `PC10` active-low charger state, `PD3` pulse-dimming backlight level tracking, and `TIM3` RGB LED readout.
-- **Conditional LCD frame polling + viewer improvements** (`peripherals\N0120_ST7789V.cs`, `viewer.py`): frontend `F <lastVer>` command returns `'U'` + version when unchanged instead of resending the full RGB frame; `viewer.py` adds Shift (yellow) and Alpha (blue) keypad legends, non-blocking monitor/USB/screenshot workers, resize centering, and focus-out key release.
-- **Tests & CI**: added `emu\tests\peripherals_selftest.py`, `emu\tests\run_all_tests.ps1`, and a GitHub Actions CI workflow.
+- **Battery, charging, backlight, and LED models** (`peripherals\N0120_Board.cs`, `n0120.repl`, `peripherals\N0120_ST7789V.cs`, `boot.resc`): added `STM32H7_ADC1` ch 9 battery voltage, `PC10` active-low charger state, `PD3` pulse-dimming backlight level tracking, `TIM1` blink-gate + `TIM3` PWM RGB LED readout (`LedRgb`), and `board HardwareStatus`.
+- **H730 `.repl` cleanup** (`stm32h7_n0120_base.repl`, `n0120.repl`): cleaned up base STM32H7 platform definitions for the N0120 STM32H730 layout.
+- **Conditional LCD frame polling + viewer improvements** (`peripherals\N0120_ST7789V.cs`, `viewer.py`): frontend `F <lastVer>` command returns `'U'` + version when unchanged instead of resending the full RGB frame; `viewer.py` adds Shift (yellow) and Alpha (blue) keypad legends, live hardware indicators (`board HardwareStatus` for RGB LED with `TIM1` blink-gate + `TIM3` PWM, battery voltage, and `PC10` charging), non-blocking monitor/USB/screenshot workers, resize centering, and focus-out key release.
+- **Cross-platform shell scripts & CI** (`setup.sh`, `emu\build_peripherals.sh`, `emu\start.sh`, `emu\run.sh`, `emu\tests\run_all_tests.sh`, `emu\tests\peripherals_selftest.py`, `emu\tests\run_all_tests.ps1`, `.github\workflows\ci.yml`): added POSIX `bash` scripts for Linux/macOS alongside the Windows PowerShell scripts, and added an `ubuntu-syntax` CI job (`bash -n` + `python3 -m py_compile`) alongside the `windows` job.
 
 
