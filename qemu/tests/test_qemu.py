@@ -59,6 +59,17 @@ def _get_status(sock: socket.socket) -> str:
     return buf.decode().strip()
 
 
+def _get_hw_status(sock: socket.socket) -> str:
+    sock.sendall(b"H\n")
+    buf = bytearray()
+    while not buf.endswith(b"\n"):
+        c = sock.recv(1)
+        if not c:
+            raise EOFError("hw status socket closed")
+        buf.extend(c)
+    return buf.decode().strip()
+
+
 def _press_key(sock: socket.socket, name: str, hold_s: float = 0.06) -> None:
     sock.sendall(f"K {name} 1\n".encode())
     time.sleep(hold_s)
@@ -106,9 +117,13 @@ def test_boot_and_speed(src_state: Path) -> None:
             with _connect_frontend(4494) as sock:
                 boot_s, ver, _ = _wait_booted(sock, t0, timeout=5.0)
                 st = _get_status(sock)
+                hw = _get_hw_status(sock)
                 assert "bl=15" in st, f"expected bl=15, got {st}"
+                assert "led=" in hw and "bat=" in hw and "usb=" in hw, (
+                    f"unexpected H status: {hw}"
+                )
                 assert boot_s < 5.0, f"boot too slow: {boot_s:.3f}s"
-                print(f"[PASS] test_boot_and_speed: booted in {boot_s:.3f}s (ver={ver}, {st})")
+                print(f"[PASS] test_boot_and_speed: booted in {boot_s:.3f}s (ver={ver}, {st}, {hw})")
         finally:
             proc.terminate()
             proc.wait(timeout=5)

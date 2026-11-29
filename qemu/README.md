@@ -3,8 +3,8 @@
 A native-JIT QEMU `v11.1.4` machine (`-machine n0120`, `cortex-m7`) for the NumWorks N0120 (`STM32H730`), designed for full-speed execution of unmodified firmware and 3rd-party `.nwa` external apps alongside the existing [Renode](https://renode.io) backend in `emu/`.
 
 ## Measured Performance vs Renode
-- **Boot to first LCD frame**: **~0.5 s** on QEMU (vs ~7–10 s on Renode).
-- **3rd-party `.nwa` apps & compute-heavy screens**: runs under QEMU TCG x86_64 JIT instead of per-instruction C# interpretation.
+- **Boot to first LCD frame**: **~0.5–0.9 s** on QEMU (vs ~7–10 s on Renode).
+- **Compute & 3rd-party `.nwa` apps**: `2^1000` evaluation + render completes in **0.18 s** under QEMU TCG x86_64 JIT instead of per-instruction C# interpretation.
 
 ## Hardware Models (`qemu/hw/`)
 - `n0120_machine.c` / `n0120.h`: STM32H730 memory map (ITCM/DTCM/AXI SRAM/SRAM1-4/BKPRAM/SysROM/UID), Cortex-M7 (`init-nsvtor`), and catch-all regions.
@@ -28,6 +28,14 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File qemu\build.ps1
 # 3. Launch with the Tk viewer (or add -UsbPlugged for USB/IP on 127.0.0.1:3240)
 pwsh -NoProfile -ExecutionPolicy Bypass -File qemu\start.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File qemu\start.ps1 -UsbPlugged
+
+# 3b. Attach/detach to Windows via usbip-win2 (same flow as emu/connect-usb.ps1)
+pwsh -NoProfile -ExecutionPolicy Bypass -File qemu\connect-usb.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File qemu\disconnect-usb.ps1 -StopVM
+
+# 3c. Linux / macOS
+./qemu/build.sh
+./qemu/start.sh
 
 # 4. Run headless for N seconds
 pwsh -NoProfile -ExecutionPolicy Bypass -File qemu\run.ps1 -Seconds 5

@@ -47,7 +47,7 @@ Start-Sleep -Milliseconds 300
 if ($proc.HasExited) { throw "QEMU exited immediately ($($proc.ExitCode))" }
 
 try {
-    & $py (Join-Path $root 'emu\viewer.py') --frontend $FrontendPort --monitor $MonitorPort --scale $Scale --autoclose $AutoClose
+    & $py (Join-Path $root 'emu\viewer.py') --qemu --frontend $FrontendPort --monitor $MonitorPort --scale $Scale --autoclose $AutoClose
 } finally {
     if (-not $proc.HasExited) {
         Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue

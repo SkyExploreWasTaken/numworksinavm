@@ -693,6 +693,15 @@ static void client_handle_line(N0120FrontendClient *c, char *line)
         size_t slen = strlen((char *)c->tx_buf);
         c->tx_buf[slen++] = '\n';
         client_queue_tx(c, slen);
+    } else if (p[0] == 'H' && p[1] == '\0') {
+        if (c->tx_off < c->tx_len || !s->kbd) {
+            return;
+        }
+        n0120_board_hardware_status(s->kbd, (char *)c->tx_buf,
+                                    LCD_TX_BUF_SIZE - 2);
+        size_t slen = strlen((char *)c->tx_buf);
+        c->tx_buf[slen++] = '\n';
+        client_queue_tx(c, slen);
     }
 }
 

@@ -178,6 +178,25 @@ class Frontend:
             except OSError:
                 pass
 
+    def set_usb(self, plugged):
+        with self._sock_lock:
+            if self.sock is None:
+                raise OSError("front-end not connected")
+            self.sock.sendall(f"U {1 if plugged else 0}\n".encode())
+
+    def query_line(self, cmd):
+        with self._sock_lock:
+            if self.sock is None:
+                raise OSError("front-end not connected")
+            self.sock.sendall(cmd + b"\n")
+            buf = bytearray()
+            while not buf.endswith(b"\n"):
+                c = self.sock.recv(1)
+                if not c:
+                    raise OSError("front-end closed")
+                buf += c
+            return buf.decode("ascii", errors="replace").strip()
+
 
 def _clean_monitor_bytes(raw):
     stripped = _TELNET_IAC_RE.sub(b"", raw)
@@ -469,6 +488,9 @@ class Viewer:
         self._refresh_after_id = self.root.after(15, self.refresh)
 
     def _query_usb_plugged(self):
+        if self.args.qemu:
+            out = self.fe.query_line(b"H")
+            return "usb=1" in out
         out = monitor_query(self.args.monitor, "board UsbPlugged")
         return "True" in out.split("UsbPlugged", 1)[-1]
 
@@ -526,7 +548,10 @@ class Viewer:
             if not connected:
                 continue
             try:
-                out = monitor_query(self.args.monitor, "board HardwareStatus", timeout=2.0)
+                if self.args.qemu:
+                    out = "HardwareStatus " + self.fe.query_line(b"H")
+                else:
+                    out = monitor_query(self.args.monitor, "board HardwareStatus", timeout=2.0)
             except OSError:
                 continue
             if self._powering_off or self._stop_hw_poll.is_set():
@@ -535,6 +560,10 @@ class Viewer:
             if parsed is not None:
                 led_color, hw_text = parsed
                 self._ui(lambda c=led_color, t=hw_text: self._apply_hw_status(c, t))
+            if self.args.qemu and ("usb=1" in out or "usb=0" in out):
+                plugged = "usb=1" in out
+                if plugged != self.usb_plugged:
+                    self._ui(lambda p=plugged: self._apply_usb_state(p))
 
     def _sync_usb_async(self):
         def worker():
@@ -554,7 +583,10 @@ class Viewer:
             try:
                 plugged = self._query_usb_plugged()
                 target = not plugged
-                monitor_command(self.args.monitor, ["board PlugUsb" if target else "board UnplugUsb"])
+                if self.args.qemu:
+                    self.fe.set_usb(target)
+                else:
+                    monitor_command(self.args.monitor, ["board PlugUsb" if target else "board UnplugUsb"])
                 self._ui(lambda: self._apply_usb_state(target))
             except OSError as e:
                 err = str(e)
@@ -586,7 +618,28 @@ class Viewer:
 
         def worker():
             try:
-                monitor_command(self.args.monitor, ["lcd SaveScreenshot @" + str(out).replace("\\", "/")])
+                if self.args.qemu:
+                    import struct
+                    import zlib
+                    with self.fe.lock:
+                        latest = self.fe.latest
+                    if latest is None:
+                        raise OSError("no frame received yet")
+                    _, rgb = latest
+                    raw = b"".join(b"\x00" + rgb[y * W * 3:(y + 1) * W * 3] for y in range(H))
+
+                    def chunk(tag, data):
+                        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+                    png = (
+                        b"\x89PNG\r\n\x1a\n"
+                        + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+                        + chunk(b"IDAT", zlib.compress(raw, 6))
+                        + chunk(b"IEND", b"")
+                    )
+                    out.write_bytes(png)
+                else:
+                    monitor_command(self.args.monitor, ["lcd SaveScreenshot @" + str(out).replace("\\", "/")])
                 self._ui(lambda: self.set_status(f"saved {out.name}"))
             except OSError as e:
                 err = str(e)
@@ -613,6 +666,9 @@ class Viewer:
         self._powering_off = True
         self._stop_hw_poll.set()
         self._transient_status = None
+        if self.args.qemu:
+            self._finish_power_off()
+            return
         self.status.configure(text="saving state...")
         snap = str(Path(self.args.snapshot).resolve()).replace("\\", "/")
 
@@ -657,6 +713,7 @@ def main():
     ap.add_argument("--snapshot", default=str(Path(__file__).parent / "state" / "snapshot.save"))
     ap.add_argument("--scale", type=int, default=2)
     ap.add_argument("--fps", type=int, default=40)
+    ap.add_argument("--qemu", action="store_true", help="QEMU backend mode (uses frontend H/U commands)")
     ap.add_argument("--autoclose", type=float, default=0, help="test aid: power off after N seconds")
     Viewer(ap.parse_args()).run()
 
