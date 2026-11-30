@@ -254,6 +254,45 @@ def test_usb_hotplug(src_state: Path) -> None:
             proc.wait(timeout=5)
 
 
+def test_dfu_leave_reboot(src_state: Path) -> None:
+    sys.path.insert(0, str(ROOT / "emu"))
+    import usbip_client as uc  # type: ignore
+
+    with tempfile.TemporaryDirectory(prefix="qemu_leave_") as tmp:
+        state_dir = Path(tmp) / "state"
+        shutil.copytree(src_state, state_dir)
+        t0 = time.perf_counter()
+        proc = _launch_qemu(state_dir, frontend_port=4494, usbip_port=3294, usb=True)
+        try:
+            with _connect_frontend(4494) as sock:
+                _wait_booted(sock, t0)
+            time.sleep(0.4)
+            with uc.Device("127.0.0.1", 3294, "1-1") as dev:
+                dev.control_out(0x00, 9, 1, 0)
+                dev.control_out(0x01, 11, 0, 0)
+                dev.control_out(0x21, 1, 0, 0, b"")
+                uc.dfu_getstatus(dev)
+                try:
+                    uc.dfu_getstatus(dev)
+                except Exception:
+                    pass
+
+            time.sleep(1.5)
+            with _connect_frontend(4494) as sock:
+                st = _get_status(sock)
+                assert "on=1 sleep=0" in st and "bl=15" in st, (
+                    f"expected awake display after DFU leave reboot, got {st}"
+                )
+            devs = uc.devlist("127.0.0.1", 3294)
+            assert len(devs) == 1 and devs[0]["vid"] == 0x0483 and devs[0]["pid"] == 0xA291, (
+                f"expected 0483:a291 re-enumeration after reboot, got {devs}"
+            )
+            print("[PASS] test_dfu_leave_reboot: SYSRESETREQ reboot & USB re-enumeration verified")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument(
@@ -272,7 +311,8 @@ def main() -> int:
     test_keypad_and_onoff(args.state_dir)
     test_usb_dfu_upload(args.state_dir)
     test_usb_hotplug(args.state_dir)
-    print("ALL 4 QEMU N0120 TESTS PASSED.")
+    test_dfu_leave_reboot(args.state_dir)
+    print("ALL 5 QEMU N0120 TESTS PASSED.")
     return 0
 
 
