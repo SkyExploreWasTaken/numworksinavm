@@ -10,6 +10,9 @@
 
 #include "qemu/osdep.h"
 #include "n0120.h"
+#include "exec/tb-flush.h"
+#include "exec/translation-block.h"
+#include "hw/core/cpu.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "qapi/error.h"
@@ -279,6 +282,12 @@ static void n0120_flash_commit(N0120FlashState *s, uint32_t offset, uint32_t len
     }
     clamped = MIN(length, (uint32_t)(N0120_INTFLASH_SIZE - offset));
     memcpy(s->flash_buf + offset, s->committed + offset, clamped);
+    memory_region_set_dirty(&s->flash_mr, offset, clamped);
+    if (current_cpu) {
+        tb_invalidate_phys_range(current_cpu,
+                                 N0120_INTFLASH_BASE + offset,
+                                 N0120_INTFLASH_BASE + offset + clamped - 1);
+    }
 
     if (!s->backing_path) {
         return;
@@ -1056,12 +1065,21 @@ static void ospi_persist(N0120OctoSpiState *s, uint32_t start, uint32_t length)
     uint32_t wrapped_start;
     uint32_t clamped_len;
 
-    if (!s->backing || length == 0) {
+    if (length == 0) {
         return;
     }
     wrapped_start = start % N0120_EXTFLASH_SIZE;
     clamped_len = MIN(length, N0120_EXTFLASH_SIZE - wrapped_start);
     if (clamped_len == 0) {
+        return;
+    }
+    memory_region_set_dirty(&s->flash_mr, wrapped_start, clamped_len);
+    if (current_cpu) {
+        tb_invalidate_phys_range(current_cpu,
+                                 N0120_EXTFLASH_BASE + wrapped_start,
+                                 N0120_EXTFLASH_BASE + wrapped_start + clamped_len - 1);
+    }
+    if (!s->backing) {
         return;
     }
     if (fseek(s->backing, (long)wrapped_start, SEEK_SET) == 0) {

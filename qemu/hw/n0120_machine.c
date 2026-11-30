@@ -11,6 +11,7 @@
 #include "qemu/error-report.h"
 #include "qemu/guest-random.h"
 #include "qemu/units.h"
+#include "exec/tb-flush.h"
 #include "hw/arm/armv7m.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/core/boards.h"
@@ -65,6 +66,7 @@ static void n0120_cpu_reset(void *opaque)
 {
     ARMCPU *cpu = opaque;
     cpu_reset(CPU(cpu));
+    queue_tb_flush(CPU(cpu));
 }
 
 static void n0120_make_ram(MemoryRegion *mr, Object *owner, const char *name,
