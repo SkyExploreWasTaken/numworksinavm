@@ -1472,6 +1472,15 @@ static void n0120_usb_reset_state(N0120UsbState *s)
         }
     }
 
+    if (s->usb_plugged) {
+        s->gotgctl |= GOTGCTL_BSVLD | GOTGCTL_ASVLD;
+        s->gotgint &= ~GOTGINT_SEDET;
+        s->host_attached = true;
+    }
+    if (s->usbip) {
+        n0120_usbip_device_reset(s->usbip);
+    }
+
     update_interrupts(s);
 }
 

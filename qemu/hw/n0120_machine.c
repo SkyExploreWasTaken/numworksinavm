@@ -14,12 +14,14 @@
 #include "hw/arm/armv7m.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/core/boards.h"
+#include "hw/core/irq.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/unimp.h"
 #include "qom/object.h"
 #include "system/address-spaces.h"
 #include "system/memory.h"
+#include "system/runstate.h"
 #include "system/system.h"
 
 #include "n0120.h"
@@ -50,6 +52,13 @@ struct N0120MachineState {
 };
 
 OBJECT_DECLARE_SIMPLE_TYPE(N0120MachineState, N0120_MACHINE)
+
+static void n0120_sysresetreq_cb(void *opaque, int n, int level)
+{
+    if (level) {
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    }
+}
 
 static void n0120_make_ram(MemoryRegion *mr, Object *owner, const char *name,
                            hwaddr base, hwaddr size)
@@ -214,6 +223,8 @@ static void n0120_init(MachineState *machine)
     object_property_set_link(OBJECT(&mms->armv7m), "memory",
                              OBJECT(system_memory), &error_abort);
     sysbus_realize(SYS_BUS_DEVICE(&mms->armv7m), &error_fatal);
+    qdev_connect_gpio_out_named(armv7m, "SYSRESETREQ", 0,
+                                qemu_allocate_irq(n0120_sysresetreq_cb, NULL, 0));
 
     /* 5. Wire Flash -> ARMv7M (vector reset / IRQ) */
     n0120_flash_set_armv7m((N0120FlashState *)flash_dev, &mms->armv7m);
