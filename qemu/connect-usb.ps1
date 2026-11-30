@@ -91,11 +91,12 @@ if (Test-Path $dfuUtil) {
     Write-Host $dfu.Out
 }
 $watcher = Join-Path $emu 'usb_reattach_watcher.py'
+$watcherLog = Join-Path $logsDir 'usb_reattach_watcher.log'
 if ((Test-Path $py) -and (Test-Path $watcher)) {
     Start-Process -FilePath $py -ArgumentList @(
-        $watcher, '--qemu', '--frontend', "$FrontendPort", '--port', "$UsbIpPort",
-        '--busid', '1-1', '--usbip', $usbip, '--pidfile', $pidFile,
-        '--log', (Join-Path $logsDir 'usb_reattach_watcher.log')
+        "`"$watcher`"", '--qemu', '--frontend', "$FrontendPort", '--port', "$UsbIpPort",
+        '--busid', '1-1', '--usbip', "`"$usbip`"", '--pidfile', "`"$pidFile`"",
+        '--log', "`"$watcherLog`""
     ) -WindowStyle Hidden | Out-Null
 }
 Write-Host 'Connected QEMU N0120 via USB/IP (busid 1-1).' -ForegroundColor Green
