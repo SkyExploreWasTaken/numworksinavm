@@ -860,6 +860,10 @@ void n0120_usbip_device_reset(N0120UsbIpState *ip)
         finish_probe(ip, false);
     }
     reset_cached_descriptors(ip);
+    UsbIpClient *imp = find_imported_client(ip);
+    if (imp) {
+        client_close(imp);
+    }
 }
 
 void n0120_usbip_complete_urb(N0120UsbIpState *ip, uint32_t seqnum,
