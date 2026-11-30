@@ -6,7 +6,8 @@ Detaches the QEMU-emulated NumWorks N0120 from Windows USB/IP and unplugs the vi
 #>
 param(
     [switch]$StopVM,
-    [int]$FrontendPort = 4444
+    [int]$FrontendPort = 4444,
+    [int]$UsbIpPort = 3240
 )
 $ErrorActionPreference = 'Stop'
 $qemuDir = $PSScriptRoot
@@ -18,11 +19,9 @@ $tools = Resolve-N0120Tools $root
 $usbip = $tools.Usbip
 
 if (Test-Path $usbip) {
-    foreach ($p in (Get-AttachedUsbIpPorts $usbip)) {
-        if ($p.Port) {
-            Invoke-ExternalTool $usbip @('detach', '-p', "$($p.Port)") 10 | Out-Null
-            Write-Host "Detached USB/IP port $($p.Port)" -ForegroundColor Green
-        }
+    foreach ($p in (Get-UsbIpAttachedPorts $usbip $UsbIpPort '1-1')) {
+        Invoke-ExternalTool $usbip @('detach', '-p', "$p") 10 | Out-Null
+        Write-Host "Detached USB/IP port $p" -ForegroundColor Green
     }
 }
 

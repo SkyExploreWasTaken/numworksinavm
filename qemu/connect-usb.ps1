@@ -63,11 +63,9 @@ Write-Host '== 3/4 Plug virtual USB cable (U 1) & attach busid 1-1' -ForegroundC
 Send-FrontendLine $FrontendPort 'U 1'
 Start-Sleep -Milliseconds 600
 
-$attached = Get-AttachedUsbIpPorts $usbip
+$attached = Get-UsbIpAttachedPorts $usbip $UsbIpPort '1-1'
 foreach ($p in $attached) {
-    if ($p.Port) {
-        Invoke-ExternalTool $usbip @('detach', '-p', "$($p.Port)") 10 | Out-Null
-    }
+    Invoke-ExternalTool $usbip @('detach', '-p', "$p") 10 | Out-Null
 }
 
 $att = Invoke-ExternalTool $usbip @('attach', '-r', '127.0.0.1', '-b', '1-1') 15
