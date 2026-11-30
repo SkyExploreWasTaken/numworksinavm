@@ -13,6 +13,7 @@
 #include "qemu/bswap.h"
 #include "qapi/error.h"
 #include "qemu/log.h"
+#include "qemu/timer.h"
 #include "n0120_usb.h"
 
 #define USBIP_VERSION           0x0111
@@ -98,6 +99,7 @@ struct N0120UsbIpState {
     uint16_t port;
     int listen_fd;
     bool attached;
+    QEMUTimer *drop_timer;
 
     UsbIpClient clients[USBIP_MAX_CLIENTS];
     UsbIpPendingUrb pending[USBIP_MAX_PENDING_URBS];
@@ -777,6 +779,16 @@ static void n0120_usbip_accept_cb(void *opaque)
 
 /* ---- Public API declared in n0120_usb.h ---- */
 
+static void n0120_usbip_drop_cb(void *opaque)
+{
+    N0120UsbIpState *ip = opaque;
+    UsbIpClient *imp = find_imported_client(ip);
+    if (imp) {
+        client_flush_tx(imp);
+        client_close(imp);
+    }
+}
+
 N0120UsbIpState *n0120_usbip_init(N0120UsbState *usb, uint16_t port)
 {
     N0120UsbIpState *ip = g_new0(N0120UsbIpState, 1);
@@ -788,6 +800,7 @@ N0120UsbIpState *n0120_usbip_init(N0120UsbState *usb, uint16_t port)
         ip->clients[i].ip = ip;
     }
     reset_cached_descriptors(ip);
+    ip->drop_timer = timer_new_ms(QEMU_CLOCK_REALTIME, n0120_usbip_drop_cb, ip);
 
     if (port > 0) {
         Error *local_err = NULL;
@@ -825,6 +838,10 @@ void n0120_usbip_destroy(N0120UsbIpState *ip)
         n0120_close_socket(ip->listen_fd);
         ip->listen_fd = -1;
     }
+    if (ip->drop_timer) {
+        timer_free(ip->drop_timer);
+        ip->drop_timer = NULL;
+    }
     g_free(ip);
 }
 
@@ -838,6 +855,9 @@ void n0120_usbip_set_attached(N0120UsbIpState *ip, bool attached)
     }
     ip->attached = attached;
     if (!attached) {
+        if (ip->drop_timer) {
+            timer_del(ip->drop_timer);
+        }
         if (ip->desc_probing) {
             finish_probe(ip, false);
         }
@@ -862,7 +882,13 @@ void n0120_usbip_device_reset(N0120UsbIpState *ip)
     reset_cached_descriptors(ip);
     UsbIpClient *imp = find_imported_client(ip);
     if (imp) {
-        client_close(imp);
+        client_flush_tx(imp);
+        if (ip->drop_timer) {
+            timer_mod(ip->drop_timer,
+                      qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 300);
+        } else {
+            client_close(imp);
+        }
     }
 }
 
