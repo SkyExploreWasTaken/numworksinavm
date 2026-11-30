@@ -17,6 +17,8 @@ $emu = Join-Path $root 'emu'
 . (Join-Path $emu 'usb-common.ps1')
 $tools = Resolve-N0120Tools $root
 $usbip = $tools.Usbip
+$pidFile = Join-Path $qemuDir 'logs\usb_reattach_watcher.pid'
+Stop-UsbWatcher $pidFile $usbip | Out-Null
 
 if (Test-Path $usbip) {
     foreach ($p in (Get-UsbIpAttachedPorts $usbip $UsbIpPort '1-1')) {

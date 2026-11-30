@@ -21,6 +21,11 @@ $emu = Join-Path $root 'emu'
 $tools = Resolve-N0120Tools $root
 $usbip = $tools.Usbip
 $dfuUtil = $tools.DfuUtil
+$py = $tools.Python
+$logsDir = Join-Path $qemuDir 'logs'
+New-Item -ItemType Directory -Force $logsDir | Out-Null
+$pidFile = Join-Path $logsDir 'usb_reattach_watcher.pid'
+Stop-UsbWatcher $pidFile $usbip | Out-Null
 
 function Send-FrontendLine([int]$Port, [string]$Line) {
     $c = [System.Net.Sockets.TcpClient]::new()
@@ -84,5 +89,13 @@ if (-not $ok) { throw 'Windows did not enumerate VID_0483&PID_A291 after usbip a
 if (Test-Path $dfuUtil) {
     $dfu = Invoke-ExternalTool $dfuUtil @('-l') 10
     Write-Host $dfu.Out
+}
+$watcher = Join-Path $emu 'usb_reattach_watcher.py'
+if ((Test-Path $py) -and (Test-Path $watcher)) {
+    Start-Process -FilePath $py -ArgumentList @(
+        $watcher, '--qemu', '--frontend', "$FrontendPort", '--port', "$UsbIpPort",
+        '--busid', '1-1', '--usbip', $usbip, '--pidfile', $pidFile,
+        '--log', (Join-Path $logsDir 'usb_reattach_watcher.log')
+    ) -WindowStyle Hidden | Out-Null
 }
 Write-Host 'Connected QEMU N0120 via USB/IP (busid 1-1).' -ForegroundColor Green

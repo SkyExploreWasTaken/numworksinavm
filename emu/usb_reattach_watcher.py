@@ -85,10 +85,41 @@ def vm_usb_plugged(monitor_port):
             pass
 
 
+def vm_usb_plugged_qemu(frontend_port):
+    """Query QEMU LCD frontend (H command): True if usb=1, False if usb=0, None if unreachable."""
+    s = None
+    try:
+        s = socket.create_connection(("127.0.0.1", frontend_port), timeout=2.0)
+        s.settimeout(2.0)
+        s.sendall(b"H\n")
+        buf = bytearray()
+        while not buf.endswith(b"\n"):
+            c = s.recv(1)
+            if not c:
+                return None
+            buf += c
+        line = buf.decode("ascii", errors="replace")
+        if "usb=1" in line:
+            return True
+        if "usb=0" in line:
+            return False
+        return None
+    except OSError:
+        return None
+    finally:
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=3240)
     ap.add_argument("--monitor", type=int, default=4445)
+    ap.add_argument("--frontend", type=int, default=4444)
+    ap.add_argument("--qemu", action="store_true")
     ap.add_argument("--busid", default="1-0")
     ap.add_argument("--usbip", default=DEFAULT_USBIP)
     ap.add_argument("--log", default=None)
@@ -103,8 +134,11 @@ def main():
     def log(msg):
         logf.write(time.strftime("%H:%M:%S ") + msg + "\n")
 
+    def check_plugged():
+        return vm_usb_plugged_qemu(a.frontend) if a.qemu else vm_usb_plugged(a.monitor)
+
     try:
-        log(f"watching usbip 127.0.0.1:{a.port}/{a.busid} (pid {os.getpid()}, monitor {a.monitor})")
+        log(f"watching usbip 127.0.0.1:{a.port}/{a.busid} (pid {os.getpid()}, {'frontend ' + str(a.frontend) if a.qemu else 'monitor ' + str(a.monitor)})")
         was = attached(a.usbip, a.port, a.busid)
         last_mon_check = time.time()
         mon_down_count = 0
@@ -120,7 +154,7 @@ def main():
                 was = now
 
             if was and not now:
-                plugged = vm_usb_plugged(a.monitor)
+                plugged = check_plugged()
                 if plugged is None:
                     log("Renode monitor unreachable after USB drop; exiting cleanly")
                     return
@@ -139,7 +173,7 @@ def main():
                     log(f"--stop failed: {e}")
 
                 for attempt in range(1, 61):
-                    plugged_now = vm_usb_plugged(a.monitor)
+                    plugged_now = check_plugged()
                     if plugged_now is None:
                         log("Renode monitor gone during re-attach; exiting cleanly")
                         return
@@ -167,7 +201,7 @@ def main():
 
             elif time.time() - last_mon_check >= 5.0:
                 last_mon_check = time.time()
-                plugged = vm_usb_plugged(a.monitor)
+                plugged = check_plugged()
                 if plugged is False:
                     log("virtual USB cable unplugged (board UsbPlugged=False); exiting cleanly")
                     return
