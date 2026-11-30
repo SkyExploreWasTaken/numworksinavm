@@ -293,6 +293,98 @@ def test_dfu_leave_reboot(src_state: Path) -> None:
             proc.wait(timeout=5)
 
 
+def test_sram_storage_roundtrip(src_state: Path) -> None:
+    """Verify OP_REQ_IMPORT without prior devlist and WebDFU alt=1 SRAM upload/download."""
+    import struct
+
+    sys.path.insert(0, str(ROOT / "emu"))
+    import usbip_client as uc  # type: ignore
+
+    def dfu_status(dev: object) -> tuple[int, int, int]:
+        st, d = dev.control_in(0xA1, 3, 0, 0, 6)  # type: ignore[attr-defined]
+        assert st == 0, f"GETSTATUS failed: {st}"
+        return d[4], struct.unpack_from("<I", d, 1)[0] & 0xFFFFFF, d[0]
+
+    def dfu_set_addr(dev: object, addr: int) -> None:
+        st, _ = dev.control_out(0x21, 1, 0, 0, b"\x21" + struct.pack("<I", addr))  # type: ignore[attr-defined]
+        assert st == 0, f"setAddress(0x{addr:08x}) failed: {st}"
+        _, poll, _ = dfu_status(dev)
+        if poll:
+            time.sleep(poll / 1000.0)
+        _, _, status = dfu_status(dev)
+        assert status == 0, f"setAddress status={status}"
+
+    def webdfu_upload(dev: object, addr: int, length: int, alt: int) -> bytes:
+        assert dev.control_out(0x01, 11, alt, 0, b"")[0] == 0  # type: ignore[attr-defined]
+        dfu_set_addr(dev, addr)
+        assert dev.control_out(0x21, 6, 0, 0, b"")[0] == 0  # type: ignore[attr-defined]
+        out = bytearray()
+        block = 2
+        while len(out) < length:
+            chunk_sz = min(2048, length - len(out))
+            st, d = dev.control_in(0xA1, 2, block, 0, chunk_sz)  # type: ignore[attr-defined]
+            assert st == 0, f"DFU_UPLOAD alt={alt} block={block} failed: {st}"
+            out.extend(d)
+            if len(d) < chunk_sz:
+                break
+            block += 1
+        assert dev.control_out(0x21, 6, 0, 0, b"")[0] == 0  # type: ignore[attr-defined]
+        assert dev.control_out(0x01, 11, 0, 0, b"")[0] == 0  # type: ignore[attr-defined]
+        return bytes(out)
+
+    with tempfile.TemporaryDirectory(prefix="qemu_sram_") as tmp:
+        state_dir = Path(tmp) / "state"
+        shutil.copytree(src_state, state_dir)
+        t0 = time.perf_counter()
+        proc = _launch_qemu(state_dir, frontend_port=4494, usbip_port=3294, usb=True)
+        try:
+            with _connect_frontend(4494) as sock:
+                _wait_booted(sock, t0)
+            time.sleep(0.4)
+
+            # Connect directly via OP_REQ_IMPORT without calling uc.devlist() first.
+            with uc.Device("127.0.0.1", 3294, "1-1") as dev:
+                st, desc = dev.descriptor(1, 0, 18)
+                assert st == 0 and len(desc) == 18, (
+                    f"first DEV_DESC without devlist failed: st={st} len={len(desc)}"
+                )
+
+                slot_info = webdfu_upload(dev, 0x24000000, 16, 1)
+                magic, _, u_hdr = struct.unpack_from("<III", slot_info, 0)
+                assert magic == 0xEFEEDBBA, f"unexpected SlotInfo magic: 0x{magic:08x}"
+
+                uhdr = webdfu_upload(dev, u_hdr, 48, 0)
+                vals = struct.unpack_from("<12I", uhdr, 0)
+                s_idx = next(i for i, v in enumerate(vals) if 0x24000000 <= v < 0x24080000)
+                storage_addr, storage_size = vals[s_idx], vals[s_idx + 1]
+
+                storage = webdfu_upload(dev, storage_addr, storage_size + 8, 1)
+                t_start = struct.unpack_from(">I", storage, 0)[0]
+                t_end = struct.unpack_from(">I", storage, len(storage) - 4)[0]
+                assert t_start == 0xBADD0BEE and t_end == 0xBADD0BEE, (
+                    f"unexpected storage tags: 0x{t_start:08x} 0x{t_end:08x}"
+                )
+
+                assert dev.control_out(0x01, 11, 1, 0, b"")[0] == 0
+                assert dev.control_out(0x21, 6, 0, 0, b"")[0] == 0
+                payload = storage[4:-4]
+                for off in range(0, len(payload), 2048):
+                    dfu_set_addr(dev, storage_addr + 4 + off)
+                    assert dev.control_out(0x21, 1, 2, 0, payload[off : off + 2048])[0] == 0
+                    _, poll, _ = dfu_status(dev)
+                    if poll:
+                        time.sleep(poll / 1000.0)
+                    _, _, status = dfu_status(dev)
+                    assert status == 0, f"storage download status={status}"
+                assert dev.control_out(0x21, 6, 0, 0, b"")[0] == 0
+                assert dev.control_out(0x01, 11, 0, 0, b"")[0] == 0
+
+            print("[PASS] test_sram_storage_roundtrip: OP_REQ_IMPORT & alt=1 SRAM storage roundtrip verified")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument(
@@ -312,7 +404,8 @@ def main() -> int:
     test_usb_dfu_upload(args.state_dir)
     test_usb_hotplug(args.state_dir)
     test_dfu_leave_reboot(args.state_dir)
-    print("ALL 5 QEMU N0120 TESTS PASSED.")
+    test_sram_storage_roundtrip(args.state_dir)
+    print("ALL 6 QEMU N0120 TESTS PASSED.")
     return 0
 
 

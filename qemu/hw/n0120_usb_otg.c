@@ -664,14 +664,29 @@ static void process_ep_urbs(N0120UsbState *s, uint8_t ep_num)
                 uint8_t *buf = u->in_buf;
                 u->in_buf = NULL;
                 urb_free_slot(u);
-                /* Fix 5: deliver data to host BEFORE sending status-stage OUT ZLP */
-                if (s->usbip) {
-                    n0120_usbip_complete_urb(s->usbip, seq, 0, buf, actual);
+                if (seq & 0x80000000U) {
+                    /*
+                     * Internal USB/IP probe: enqueue the status-stage OUT ZLP
+                     * before n0120_usbip_complete_urb(), because the latter
+                     * synchronously sends OP_REP_IMPORT and lets the host
+                     * submit its first URB immediately.
+                     */
+                    if (wanted > 0) {
+                        ep_out_write(s, ep_num, NULL, 0);
+                    }
+                    if (s->usbip) {
+                        n0120_usbip_complete_urb(s->usbip, seq, 0, buf, actual);
+                    }
+                } else {
+                    /* Fix 5: deliver data to host BEFORE sending status-stage OUT ZLP */
+                    if (s->usbip) {
+                        n0120_usbip_complete_urb(s->usbip, seq, 0, buf, actual);
+                    }
+                    if (wanted > 0) {
+                        ep_out_write(s, ep_num, NULL, 0);
+                    }
                 }
                 g_free(buf);
-                if (wanted > 0) {
-                    ep_out_write(s, ep_num, NULL, 0);
-                }
             }
         } else if (!u->has_setup && u->dir_in) {
             /* Bulk / Interrupt / Isoc IN */
@@ -717,6 +732,8 @@ static void dispatch_urb_now(N0120UsbState *s, UsbPendingUrb *u)
     u->held_for_ready = false;
 
     if (u->has_setup) {
+        s->ep_in[ep_num].ctl &= ~EPCTL_STALL;
+        s->ep_out[ep_num].ctl &= ~EPCTL_STALL;
         ep_in_discard_for_new_setup(&s->ep_in[ep_num]);
         ep_out_setup_packet_write(s, ep_num, u->setup);
         if (!u->dir_in) {
@@ -1399,7 +1416,7 @@ int n0120_usb_submit_urb(N0120UsbState *usb, uint32_t seqnum,
         slot->in_buf = g_malloc0(len);
     }
 
-    if (!n0120_usb_is_ready(usb)) {
+    if (!n0120_usb_is_ready(usb) || !usb->device_ready) {
         slot->held_for_ready = true;
         return 0;
     }
